@@ -133,8 +133,25 @@ const ConfigurationMode: React.FC = () => {
     refreshColabAuth();
   }, [refreshColabAuth]);
 
+  // If Colab is unavailable on this machine, don't strand the user on a
+  // target they cannot use — drop back to Local. Only fires while the target
+  // is still the untouched default.
+  const colabFallbackDone = useRef(false);
+  useEffect(() => {
+    if (colabFallbackDone.current || colabAuth === null) return;
+    colabFallbackDone.current = true;
+    if (!colabAuth.installed) {
+      setTrainingConfig((c) =>
+        c.target.runner === "colab" ? { ...c, target: { runner: "local" } } : c
+      );
+    }
+  }, [colabAuth]);
+
   const [trainingConfig, setTrainingConfig] = useState<TrainingConfig>({
-    target: { runner: "local" },
+    // Colab by default: classroom laptops have no GPU, and a free T4 is the
+    // path that works for them without a subscription. Falls back to Local
+    // below if this machine has no Colab CLI installed.
+    target: { runner: "colab", gpu: "T4" },
     dataset_repo_id: prefilledDatasetRepoId,
     policy_type: "act",
     steps: 10000,

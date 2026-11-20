@@ -42,6 +42,24 @@ def main() -> int:
     LOG.write_text("")
     log = LOG.open("a", buffering=1)
     log.write(f"hugging face token supplied: {bool(token)}\n")
+
+    # A fresh Colab runtime has no lerobot. Install it before training; the
+    # [dataset] extra pulls the av codecs episode decoding needs. ([train] does
+    # not exist in 0.7 — asking for it fails the install outright.)
+    log.write("+ installing lerobot on the Colab GPU (about a minute)\n")
+    log.flush()
+    install = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-q", "lerobot[dataset]"],
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
+    if install.returncode != 0:
+        log.write("installing lerobot failed; see the output above\n")
+        FAILED.write_text("pip install lerobot failed")
+        return 1
+    log.write("+ lerobot installed\n")
+
     log.write("+ " + " ".join(argv) + "\n")
 
     # start_new_session detaches the child into its own process group, so it

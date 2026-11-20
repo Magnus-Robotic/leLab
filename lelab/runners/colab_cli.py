@@ -67,10 +67,49 @@ class ColabCliJobRunner(SubprocessJobRunner):
         self._gpu = gpu or DEFAULT_GPU
         self._colab_session: str | None = None
 
+    @staticmethod
+    def _adapt_for_colab_lerobot(argv: list[str]) -> list[str]:
+        """Rewrite the argv for the lerobot Colab installs (0.7), whose CLI
+        differs from the 0.6 pin LeLab builds for locally:
+
+        * `--wandb.enable` no longer exists and aborts the run; it is
+          `--trackio.enable`.
+        * `--dataset.episodes` takes ONE JSON token (`'[0, 1]'`), not a
+          sequence of separate arguments.
+
+        Everything else is passed through untouched, so the Training page's
+        settings are what actually runs.
+        """
+        out: list[str] = []
+        i = 0
+        while i < len(argv):
+            tok = argv[i]
+            if tok == "--wandb.enable":
+                out.extend(["--trackio.enable", argv[i + 1]])
+                i += 2
+                continue
+            if tok.startswith("--wandb."):
+                # Every other wandb.* option is equally unknown to 0.7.
+                i += 2 if i + 1 < len(argv) and not argv[i + 1].startswith("--") else 1
+                continue
+            if tok == "--dataset.episodes":
+                eps = []
+                i += 1
+                while i < len(argv) and not argv[i].startswith("--"):
+                    eps.append(argv[i])
+                    i += 1
+                out.extend(["--dataset.episodes", "[" + ", ".join(eps) + "]"])
+                continue
+            out.append(tok)
+            i += 1
+        return out
+
     def _driver_cmd(self, session: str, config: TrainingRequest, output_dir: str) -> list[str]:
         # python3 on the VM, not sys.executable: the command is executed inside
         # the Colab runtime, which has its own interpreter.
-        argv = build_training_command(config, "/content/outputs/train/run", "python3")
+        argv = self._adapt_for_colab_lerobot(
+            build_training_command(config, "/content/outputs/train/run", "python3")
+        )
         return [
             sys.executable,
             str(Path(__file__).parent / "colab_driver.py"),
