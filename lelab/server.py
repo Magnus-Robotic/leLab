@@ -99,6 +99,7 @@ from .utils.config import (
     save_robot_record,
 )
 from .utils.hf_auth import cached_whoami, handle_hf_auth_status, handle_hf_login, shared_hf_api
+from .utils.colab_auth import begin_colab_login, finish_colab_login, get_colab_auth_status
 from .utils.system import (
     handle_get_cuda_status,
     handle_get_policy_extra,
@@ -374,6 +375,34 @@ def hf_auth_login(body: HfLoginBody):
     """Persist a pasted HF token (validated against whoami) for this user."""
     try:
         return handle_hf_login(body.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
+@app.get("/colab-auth-status")
+def colab_auth_status():
+    """Whether this machine can train on Google Colab (CLI present + signed in)."""
+    return get_colab_auth_status()
+
+
+@app.post("/colab-auth/begin")
+def colab_auth_begin():
+    """Start Google sign-in and return the URL for the user to open."""
+    try:
+        return begin_colab_login()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class ColabCodeBody(BaseModel):
+    code: str
+
+
+@app.post("/colab-auth/finish")
+def colab_auth_finish(body: ColabCodeBody):
+    """Complete sign-in with the code Google showed the user."""
+    try:
+        return finish_colab_login(body.code)
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 

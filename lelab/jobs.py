@@ -48,10 +48,13 @@ JobState = Literal["running", "done", "failed", "interrupted"]
 
 class JobTarget(BaseModel):
     """Where a job should run. `local` ⇒ LocalJobRunner. `hf_cloud` requires
-    a non-empty `flavor` from HfApi.list_jobs_hardware()."""
+    a non-empty `flavor` from HfApi.list_jobs_hardware(). `colab` ⇒
+    ColabCliJobRunner, which trains on a free Google Colab GPU."""
 
-    runner: Literal["local", "hf_cloud"] = "local"
+    runner: Literal["local", "hf_cloud", "colab"] = "local"
     flavor: str | None = None
+    # Accelerator for `colab`; the free tier grants T4 without a Pro plan.
+    gpu: str | None = None
 
 
 class TrainingMetrics(BaseModel):
@@ -79,7 +82,7 @@ class JobRecord(BaseModel):
     exit_code: int | None = None
     error_message: str | None = None
     metrics: TrainingMetrics = TrainingMetrics()
-    runner: Literal["local", "hf_cloud", "imported"] = "local"
+    runner: Literal["local", "hf_cloud", "colab", "imported"] = "local"
     # PID of the detached subprocess (local runner only); survives uvicorn
     # --reload so a fresh registry can re-attach by tailing the log file.
     process_pid: int | None = None
@@ -88,6 +91,10 @@ class JobRecord(BaseModel):
     hf_flavor: str | None = None
     hf_repo_id: str | None = None
     hf_job_url: str | None = None
+    # Colab CLI session NAME (colab runner only). Sessions are keyed by name
+    # in ~/.config/colab-cli/sessions.json, so this is what re-attach needs.
+    colab_session: str | None = None
+    colab_gpu: str | None = None
     # Captured from training stdout the first time wandb prints the run URL.
     wandb_run_url: str | None = None
     # Number of checkpoints currently visible (local: filesystem; cloud:
@@ -801,6 +808,18 @@ class JobRegistry:
         target = target or JobTarget()
         if target.runner == "hf_cloud" and not target.flavor:
             raise ValueError("flavor is required when runner is hf_cloud")
+        if target.runner == "colab":
+            from .utils.colab_auth import get_colab_auth_status
+
+            status = get_colab_auth_status()
+            if not status["installed"]:
+                raise ValueError(
+                    "The Google Colab CLI is not installed on this machine."
+                )
+            if not status["authenticated"]:
+                raise ValueError(
+                    "Sign in to Google Colab first — use the Sign in button on this page."
+                )
 
         with self._lock:
             # Local trainings are bounded by this machine's GPU/USB resources,
@@ -824,6 +843,7 @@ class JobRegistry:
                 started_at=time.time(),
                 runner=target.runner,
                 hf_flavor=target.flavor,
+                colab_gpu=target.gpu if target.runner == "colab" else None,
             )
 
             job_dir.mkdir(parents=True, exist_ok=True)
@@ -833,6 +853,10 @@ class JobRegistry:
             log_path = _job_log_path(self._output_root, job_id)
             if target.runner == "local":
                 runner = LocalJobRunner(record.metrics, log_file_path=log_path)
+            elif target.runner == "colab":
+                from .runners.colab_cli import ColabCliJobRunner
+
+                runner = ColabCliJobRunner(record.metrics, log_path, target.gpu or "T4")
             else:
                 runner = HfCloudJobRunner(record.metrics, log_path, target.flavor)
 
@@ -1161,6 +1185,24 @@ class JobRegistry:
                     )
                     runner.reattach(record.hf_job_id)
                     self._runners[record.id] = runner
+                elif record.runner == "colab" and record.colab_session:
+                    # Training runs detached on the Colab VM, so it survived
+                    # this restart; the driver just resumes polling by session
+                    # name and collects the policy when it finishes.
+                    logger.info(
+                        "Re-attaching to Colab job %s (session=%s)",
+                        record.id,
+                        record.colab_session,
+                    )
+                    from .runners.colab_cli import ColabCliJobRunner
+
+                    runner = ColabCliJobRunner(
+                        record.metrics,
+                        _job_log_path(self._output_root, record.id),
+                        record.colab_gpu or "T4",
+                    )
+                    runner.reattach(record.colab_session, record.config, record.output_dir)
+                    self._runners[record.id] = runner
                 else:
                     # Malformed running record — mark interrupted.
                     record.state = "interrupted"
@@ -1207,6 +1249,8 @@ class JobRegistry:
                 # seconds after start; capture them onto the record once parsed.
                 if record.runner == "hf_cloud":
                     self._sync_cloud_ids(record, runner)
+                elif record.runner == "colab":
+                    self._sync_colab_session(record, runner)
                 # Persist metric snapshot at most once per second.
                 self._persist(record, force=False)
                 progress_snapshots.append(
@@ -1225,6 +1269,8 @@ class JobRegistry:
             # submitted then failed fast) so checkpoint listing has the repo id.
             if record.runner == "hf_cloud":
                 self._sync_cloud_ids(record, runner)
+            elif record.runner == "colab":
+                self._sync_colab_session(record, runner)
             rc = runner.returncode()
             with self._lock:
                 if record.wandb_run_url is None:
@@ -1239,6 +1285,15 @@ class JobRegistry:
             self._notify_change()
 
         self._notify_progress(progress_snapshots)
+
+    def _sync_colab_session(self, record: JobRecord, runner) -> None:
+        """Persist the Colab CLI session name once the driver has printed it,
+        so a LeLab restart can re-attach to a training already in flight."""
+        session = getattr(runner, "colab_session", None)
+        if session and record.colab_session != session:
+            with self._lock:
+                record.colab_session = session
+            self._persist(record, force=True)
 
     def _sync_cloud_ids(self, record: JobRecord, runner: JobRunner) -> None:
         """Copy HF job id / page URL / model repo from a cloud runner onto the

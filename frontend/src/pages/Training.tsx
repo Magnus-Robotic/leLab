@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
 import { useApi } from "@/contexts/ApiContext";
@@ -12,6 +12,7 @@ import TrainingLogs from "@/components/training/monitoring/TrainingLogs";
 import TrainingExtraGate from "@/components/training/TrainingExtraGate";
 import PolicyExtraDialog from "@/components/training/PolicyExtraDialog";
 import HfAuthBanner from "@/components/landing/HfAuthBanner";
+import ColabAuthBanner, { ColabAuthState } from "@/components/landing/ColabAuthBanner";
 
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
@@ -118,6 +119,19 @@ const ConfigurationMode: React.FC = () => {
   const location = useLocation();
   const prefilledDatasetRepoId =
     (location.state as { datasetRepoId?: string } | null)?.datasetRepoId ?? "";
+
+  const [colabAuth, setColabAuth] = useState<ColabAuthState | null>(null);
+  const refreshColabAuth = useCallback(async () => {
+    try {
+      const r = await fetchWithHeaders(`${baseUrl}/colab-auth-status`);
+      setColabAuth(r.ok ? await r.json() : null);
+    } catch {
+      setColabAuth(null);
+    }
+  }, [baseUrl, fetchWithHeaders]);
+  useEffect(() => {
+    refreshColabAuth();
+  }, [refreshColabAuth]);
 
   const [trainingConfig, setTrainingConfig] = useState<TrainingConfig>({
     target: { runner: "local" },
@@ -291,13 +305,18 @@ const ConfigurationMode: React.FC = () => {
     trainingConfig.target.runner === "hf_cloud" && !trainingConfig.target.flavor;
   const localBlocked =
     trainingConfig.target.runner === "local" && localJobRunning;
+  const colabBlocked =
+    trainingConfig.target.runner === "colab" && !colabAuth?.authenticated;
   const startDisabled =
     isStarting ||
     !trainingConfig.dataset_repo_id.trim() ||
     localBlocked ||
     (targetRequiresAuth && !authenticated) ||
+    colabBlocked ||
     targetMissingFlavor;
-  const startTooltip = localBlocked
+  const startTooltip = colabBlocked
+    ? "Sign in to Google Colab first"
+    : localBlocked
     ? "Another local training is already running"
     : targetRequiresAuth && !authenticated
     ? "Log in to Hugging Face to use cloud compute"
@@ -310,9 +329,14 @@ const ConfigurationMode: React.FC = () => {
       <div className="max-w-7xl mx-auto">
         <TrainingHeader />
         <HfAuthBanner />
+        {trainingConfig.target.runner === "colab" && (
+          <ColabAuthBanner auth={colabAuth} onChanged={refreshColabAuth} />
+        )}
         <ConfigurationTab
           config={trainingConfig}
           updateConfig={updateConfig}
+          colabReady={!!colabAuth?.authenticated}
+          colabInstalled={!!colabAuth?.installed}
           datasets={datasets}
           datasetsLoading={datasetsLoading}
           authenticated={authenticated}

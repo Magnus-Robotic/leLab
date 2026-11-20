@@ -13,6 +13,8 @@ interface ConfigurationTabProps extends ConfigComponentProps {
   authenticated: boolean;
   flavors: RunnerFlavor[];
   hardwareLoading: boolean;
+  colabReady?: boolean;
+  colabInstalled?: boolean;
 }
 
 const ConfigurationTab: React.FC<ConfigurationTabProps> = ({
@@ -23,6 +25,8 @@ const ConfigurationTab: React.FC<ConfigurationTabProps> = ({
   authenticated,
   flavors,
   hardwareLoading,
+  colabReady,
+  colabInstalled,
 }) => {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -32,6 +36,8 @@ const ConfigurationTab: React.FC<ConfigurationTabProps> = ({
         authenticated={authenticated}
         flavors={flavors}
         loading={hardwareLoading}
+        colabReady={colabReady}
+        colabInstalled={colabInstalled}
       />
       <EssentialsCard
         config={config}

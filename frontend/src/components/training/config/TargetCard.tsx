@@ -15,6 +15,9 @@ interface TargetCardProps extends ConfigComponentProps {
   authenticated: boolean;
   flavors: RunnerFlavor[];
   loading: boolean;
+  /** Google Colab reachable from this machine (CLI installed + signed in). */
+  colabReady?: boolean;
+  colabInstalled?: boolean;
 }
 
 const formatHourly = (unitCostUsd: number, unitLabel: string): string => {
@@ -33,14 +36,22 @@ const TargetCard: React.FC<TargetCardProps> = ({
   authenticated,
   flavors,
   loading,
+  colabReady = false,
+  colabInstalled = false,
 }) => {
   const target = config.target;
   const value =
-    target.runner === "local" ? "local" : `hf:${target.flavor ?? ""}`;
+    target.runner === "local"
+      ? "local"
+      : target.runner === "colab"
+      ? "colab"
+      : `hf:${target.flavor ?? ""}`;
 
   const handleChange = (v: string) => {
     if (v === "local") {
       updateConfig("target", { runner: "local" });
+    } else if (v === "colab") {
+      updateConfig("target", { runner: "colab", gpu: "T4" });
     } else if (v.startsWith("hf:")) {
       const flavor = v.slice("hf:".length);
       updateConfig("target", { runner: "hf_cloud", flavor });
@@ -61,6 +72,12 @@ const TargetCard: React.FC<TargetCardProps> = ({
             </SelectTrigger>
             <SelectContent className="bg-slate-800 border-slate-600 text-white">
               <SelectItem value="local">Local — your machine (free)</SelectItem>
+              <SelectItem value="colab" disabled={!colabInstalled} data-testid="target-colab">
+                Google Colab — free T4 GPU (no cost)
+                {colabInstalled && !colabReady && (
+                  <span className="text-amber-300 ml-2 text-xs">sign in below</span>
+                )}
+              </SelectItem>
               {flavors.map((f) => (
                 <SelectItem
                   key={f.name}
@@ -77,6 +94,12 @@ const TargetCard: React.FC<TargetCardProps> = ({
               ))}
             </SelectContent>
           </Select>
+          {target.runner === "colab" && (
+            <p className="text-xs text-emerald-300/90 mt-1">
+              Trains on Google's free T4 GPU. Nothing is charged, and you can close
+              this computer once training starts.
+            </p>
+          )}
           <p className="text-xs text-slate-500 mt-1">
             Cost shown is per running hour. Final policy uploads to your HF
             account when training completes.

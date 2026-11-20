@@ -60,7 +60,7 @@ export interface TrainingRequest {
   policy_relative_exclude_joints?: string[];
   policy_use_bf16?: boolean;
   // Optional target for runner dispatch; omitted ⇒ local.
-  target?: { runner: "local" | "hf_cloud"; flavor?: string };
+  target?: { runner: "local" | "hf_cloud" | "colab"; flavor?: string; gpu?: string };
 }
 
 export interface JobRecord {
@@ -74,7 +74,9 @@ export interface JobRecord {
   exit_code: number | null;
   error_message: string | null;
   metrics: TrainingMetrics;
-  runner: "local" | "hf_cloud" | "imported";
+  runner: "local" | "hf_cloud" | "colab" | "imported";
+  colab_session?: string | null;
+  colab_gpu?: string | null;
   hf_job_id: string | null;
   hf_flavor: string | null;
   hf_repo_id: string | null;
