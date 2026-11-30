@@ -17,9 +17,18 @@
 `google-colab-cli`'s oauth2 flow binds no local port: it prints an
 authorization URL and then blocks on `input()` waiting for the code the user
 pastes back from the browser. That makes it drivable from a web UI — we spawn
-`colab whoami` under a pipe, scrape the URL, hand it to the frontend, and feed
-the pasted code back to the same still-running process. The token lands in the
-OS keyring (service `google-colab-cli`), so this happens once per machine.
+an authenticated command under a pipe, scrape the URL, hand it to the frontend,
+and feed the pasted code back to the same still-running process. The token
+lands in the OS keyring (service `google-colab-cli`), so this happens once per
+machine.
+
+The command we drive is `colab usage`: the cheapest *supported* command that
+needs credentials. Notably it is not `colab whoami`, which is a hidden
+developer-only command that calls `creds.refresh()` unconditionally on every
+run. Google rejects that refresh_token grant — it carries the scope list the
+CLI hardcodes in `auth.PUBLIC_SCOPES` — with `invalid_scope: Bad Request`, so
+`whoami` exits non-zero on a machine that is perfectly well signed in. Reading
+sign-in off that exit code reported every successful sign-in as a failure.
 
 Mirrors utils/hf_auth.py: a status getter the Training page polls and a
 handler for the value the user pastes.
@@ -28,6 +37,7 @@ handler for the value the user pastes.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -36,31 +46,27 @@ import time
 
 logger = logging.getLogger(__name__)
 
-LOGIN_COMMAND = "colab whoami"
+PROBE_ARGS = ("usage",)
+LOGIN_COMMAND = "colab usage"
 
 # auth.py prints the consent URL on its own line before blocking on input().
 _URL_RE = re.compile(r"(https://accounts\.google\.com/\S+)")
-# `colab whoami` on an authenticated machine prints these.
-_PROVIDER_RE = re.compile(r"^Auth provider:\s*(\S+)", re.M)
-_EMAIL_RE = re.compile(r"^(?:Email|Account):\s*(\S+@\S+)", re.M)
+# `colab usage` prints the compute-unit balance, and only reaches that line
+# after an authenticated RPC has come back.
+_BALANCE_RE = re.compile(r"^Current balance:", re.M)
 
-# The CLI's default PUBLIC_SCOPES ask for cloud-platform (full GCP). A student
-# account has no business granting that to train a robot arm, so we request the
-# narrow set. OAUTHLIB_RELAX_TOKEN_SCOPE stops oauthlib aborting when Google
-# returns a different scope string than it asked for.
-NARROW_SCOPES = (
-    "openid email https://www.googleapis.com/auth/colaboratory "
-    "https://www.googleapis.com/auth/drive.file"
-)
-_ENV = {"OAUTHLIB_RELAX_TOKEN_SCOPE": "1", "COLAB_CLI_SCOPES": NARROW_SCOPES}
+# oauthlib aborts when Google returns a scope string that differs from the one
+# the CLI asked for, which the remote-consent flow routinely does.
+_ENV = {"OAUTHLIB_RELAX_TOKEN_SCOPE": "1"}
 
 _URL_WAIT_S = 45.0
 _CODE_WAIT_S = 90.0
+_PROBE_TIMEOUT_S = 25.0
 
 # One parked login at a time. A second `colab` login would mint a second
 # one-time code and invalidate the first — the exact failure the spike hit.
 _lock = threading.Lock()
-_pending: "_PendingLogin | None" = None
+_pending: _PendingLogin | None = None
 
 
 def colab_cli_path() -> str | None:
@@ -68,23 +74,24 @@ def colab_cli_path() -> str | None:
     return shutil.which("colab")
 
 
+def _probe_env() -> dict:
+    return {**os.environ, **_ENV}
+
+
 class _PendingLogin:
-    """A `colab whoami` process parked on its `Enter the authorization code:`
+    """A `colab usage` process parked on its `Enter the authorization code:`
     prompt, holding the one-time code challenge the user's code is validated
     against."""
 
     def __init__(self) -> None:
-        import os
-
-        env = {**os.environ, **_ENV}
         self.proc = subprocess.Popen(
-            [colab_cli_path(), "whoami"],
+            [colab_cli_path(), *PROBE_ARGS],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
-            env=env,
+            env=_probe_env(),
         )
         self.url: str | None = None
         self.output: list[str] = []
@@ -110,8 +117,11 @@ class _PendingLogin:
             time.sleep(0.2)
         return None
 
+    def tail(self) -> str:
+        return "\n".join(self.output[-6:])
+
     def submit(self, code: str) -> tuple[bool, str]:
-        """Feed the pasted code to the parked process; (ok, message)."""
+        """Feed the pasted code to the parked process; (exited cleanly, tail)."""
         try:
             self.proc.stdin.write(code.strip() + "\n")  # type: ignore[union-attr]
             self.proc.stdin.flush()  # type: ignore[union-attr]
@@ -122,10 +132,7 @@ class _PendingLogin:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             return False, "Timed out completing sign-in. Try again."
-        tail = "\n".join(self.output[-6:])
-        if self.proc.returncode == 0:
-            return True, tail
-        return False, tail or "Sign-in failed."
+        return self.proc.returncode == 0, self.tail() or "Sign-in failed."
 
 
 def get_colab_auth_status() -> dict:
@@ -145,14 +152,15 @@ def get_colab_auth_status() -> dict:
         }
     try:
         out = subprocess.run(
-            [binary, "whoami"],
+            [binary, *PROBE_ARGS],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=_PROBE_TIMEOUT_S,
+            env=_probe_env(),
             stdin=subprocess.DEVNULL,  # never let it block on the code prompt
         )
     except Exception as exc:
-        logger.info("colab whoami failed: %s", exc)
+        logger.info("colab %s failed: %s", " ".join(PROBE_ARGS), exc)
         return {
             "authenticated": False,
             "installed": True,
@@ -161,12 +169,11 @@ def get_colab_auth_status() -> dict:
             "detail": str(exc),
         }
     text = (out.stdout or "") + (out.stderr or "")
-    if out.returncode == 0 and _PROVIDER_RE.search(text):
-        email = _EMAIL_RE.search(text)
+    if out.returncode == 0 and _BALANCE_RE.search(text):
         return {
             "authenticated": True,
             "installed": True,
-            "account": email.group(1) if email else None,
+            "account": None,
             "login_command": LOGIN_COMMAND,
             "detail": "",
         }
@@ -194,11 +201,15 @@ def begin_colab_login() -> dict:
             return {"url": _pending.url, "reused": True}
         _pending = _PendingLogin()
         url = _pending.wait_for_url()
-        if not url:
-            tail = "\n".join(_pending.output[-6:])
-            _pending = None
-            raise ValueError(f"Could not start Google sign-in. {tail}".strip())
-        return {"url": url, "reused": False}
+        if url:
+            return {"url": url, "reused": False}
+        tail = _pending.tail()
+        _pending = None
+    # No consent URL means the CLI found usable credentials and went straight
+    # to the command, so there is nothing for the user to approve.
+    if get_colab_auth_status()["authenticated"]:
+        raise ValueError("This computer is already signed in to Google. Reload the page to start training.")
+    raise ValueError(f"Could not start Google sign-in. {tail}".strip())
 
 
 def finish_colab_login(code: str) -> dict:
@@ -212,8 +223,16 @@ def finish_colab_login(code: str) -> dict:
         if pending is None or pending.proc.poll() is not None:
             _pending = None
             raise ValueError("That sign-in expired. Click Sign in to Google again.")
-        ok, message = pending.submit(code)
+        exited_cleanly, tail = pending.submit(code)
         _pending = None
-    if not ok:
-        raise ValueError(message)
-    return get_colab_auth_status()
+    # The code is spent by the time the token reaches the keyring, so a command
+    # that fails *after* that point — a flaky RPC, a stale upgrade check — must
+    # not be reported as a rejected code. The stored token is the verdict.
+    status = get_colab_auth_status()
+    if status["authenticated"]:
+        return status
+    if exited_cleanly:
+        raise ValueError(
+            f"Google accepted the code but the sign-in was not saved on this computer. {tail}".strip()
+        )
+    raise ValueError(tail)
