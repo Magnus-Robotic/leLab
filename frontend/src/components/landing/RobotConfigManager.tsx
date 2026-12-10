@@ -1,8 +1,13 @@
-import React from "react";
+import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
 import { RobotRecord } from "@/hooks/useRobots";
+import TeleopAlignmentGate from "@/components/TeleopAlignmentGate";
+import {
+  hasConfirmedTeleopAlignment,
+  rememberTeleopAlignment,
+} from "@/lib/teleopAlignmentSession";
 import RobotTile from "./RobotTile";
 
 interface RobotConfigManagerProps {
@@ -27,12 +32,14 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
   const navigate = useNavigate();
   const { baseUrl, fetchWithHeaders } = useApi();
   const { toast } = useToast();
+  const [pendingTeleopRobot, setPendingTeleopRobot] =
+    useState<RobotRecord | null>(null);
 
   const handleConfigure = (name: string) => {
     navigate("/calibration", { state: { robot_name: name } });
   };
 
-  const handleTeleop = async (robot: RobotRecord) => {
+  const startTeleop = async (robot: RobotRecord) => {
     try {
       const res = await fetchWithHeaders(`${baseUrl}/move-arm`, {
         method: "POST",
@@ -70,18 +77,39 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
     }
   };
 
+  const handleTeleop = async (robot: RobotRecord) => {
+    if (!hasConfirmedTeleopAlignment(robot.name)) {
+      setPendingTeleopRobot(robot);
+      return;
+    }
+    await startTeleop(robot);
+  };
+
   return (
-    <RobotTile
-      robot={selectedRecord}
-      selectedName={selectedName}
-      availableNames={availableNames}
-      isLoading={isLoading}
-      onSelect={selectRobot}
-      onCreateNew={createRobot}
-      onConfigure={handleConfigure}
-      onTeleop={handleTeleop}
-      onDelete={deleteRobot}
-    />
+    <>
+      <RobotTile
+        robot={selectedRecord}
+        selectedName={selectedName}
+        availableNames={availableNames}
+        isLoading={isLoading}
+        onSelect={selectRobot}
+        onCreateNew={createRobot}
+        onConfigure={handleConfigure}
+        onTeleop={handleTeleop}
+        onDelete={deleteRobot}
+      />
+      <TeleopAlignmentGate
+        open={pendingTeleopRobot !== null}
+        onCancel={() => setPendingTeleopRobot(null)}
+        onConfirm={() => {
+          const robot = pendingTeleopRobot;
+          if (!robot) return;
+          rememberTeleopAlignment(robot.name);
+          setPendingTeleopRobot(null);
+          void startTeleop(robot);
+        }}
+      />
+    </>
   );
 };
 
