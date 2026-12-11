@@ -31,6 +31,40 @@ CALIBRATION_BASE_PATH_ROBOTS = os.path.expanduser("~/.cache/huggingface/lerobot/
 LEADER_CONFIG_PATH = os.path.join(CALIBRATION_BASE_PATH_TELEOP, "so_leader")
 FOLLOWER_CONFIG_PATH = os.path.join(CALIBRATION_BASE_PATH_ROBOTS, "so_follower")
 
+CLI_CALIBRATION_DIRS = {
+    LEADER_CONFIG_PATH: [
+        os.path.join(CALIBRATION_BASE_PATH_TELEOP, "so101_leader"),
+        os.path.join(CALIBRATION_BASE_PATH_TELEOP, "so100_leader"),
+    ],
+    FOLLOWER_CONFIG_PATH: [
+        os.path.join(CALIBRATION_BASE_PATH_ROBOTS, "so101_follower"),
+        os.path.join(CALIBRATION_BASE_PATH_ROBOTS, "so100_follower"),
+    ],
+}
+
+
+def adopt_cli_calibrations() -> list[str]:
+    """Copy calibrations made with `lerobot-calibrate` into the folders LeLab reads.
+
+    Older LeRobot versions save them under so101_leader / so101_follower; LeLab
+    reads so_leader / so_follower. A file LeLab already has is never replaced.
+    """
+    adopted = []
+    for lelab_dir, cli_dirs in CLI_CALIBRATION_DIRS.items():
+        for cli_dir in cli_dirs:
+            if not os.path.isdir(cli_dir):
+                continue
+            for name in sorted(os.listdir(cli_dir)):
+                target = os.path.join(lelab_dir, name)
+                if not name.endswith(".json") or os.path.exists(target):
+                    continue
+                os.makedirs(lelab_dir, exist_ok=True)
+                shutil.copy2(os.path.join(cli_dir, name), target)
+                logger.info("Using calibration %s from %s", name, cli_dir)
+                adopted.append(target)
+    return adopted
+
+
 # Define port storage path
 PORT_CONFIG_PATH = os.path.expanduser("~/.cache/huggingface/lerobot/ports")
 LEADER_PORT_FILE = os.path.join(PORT_CONFIG_PATH, "leader_port.txt")

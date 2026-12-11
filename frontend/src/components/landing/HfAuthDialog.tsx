@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useHfAuth } from "@/contexts/HfAuthContext";
+import HfTokenForm from "./HfTokenForm";
 
 interface HfAuthDialogProps {
   open: boolean;
@@ -48,40 +49,45 @@ const HfAuthDialog: React.FC<HfAuthDialogProps> = ({ open, onOpenChange }) => {
       <DialogContent className="bg-gray-900 border-gray-800 text-white">
         <DialogHeader>
           <DialogTitle className="text-amber-200">
-            Hugging Face CLI not configured
+            Sign in to Hugging Face
           </DialogTitle>
           <DialogDescription className="text-gray-400">
-            Uploads, training, and replay-from-Hub require a logged-in HF CLI.
-            Run this in a terminal:
+            Uploading datasets and training need a free Hugging Face account.
           </DialogDescription>
         </DialogHeader>
-        <pre className="bg-gray-950 p-3 rounded border border-gray-700 text-xs sm:text-sm overflow-x-auto flex items-center justify-between gap-2">
-          <code className="text-green-400">{auth.loginCommand}</code>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="flex-shrink-0 text-gray-400 hover:text-gray-200 transition-colors"
-            aria-label="Copy command"
+        <div className="text-gray-200">
+          <HfTokenForm onSaved={() => onOpenChange(false)} />
+        </div>
+        <details className="text-xs text-gray-400">
+          <summary className="cursor-pointer">Or sign in from a terminal</summary>
+          <pre className="mt-2 bg-gray-950 p-3 rounded border border-gray-700 text-xs sm:text-sm overflow-x-auto flex items-center justify-between gap-2">
+            <code className="text-green-400">{auth.loginCommand}</code>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex-shrink-0 text-gray-400 hover:text-gray-200 transition-colors"
+              aria-label="Copy command"
+            >
+              {copied ? (
+                <Check className="w-4 h-4 text-green-400" />
+              ) : (
+                <Copy className="w-4 h-4" />
+              )}
+            </button>
+          </pre>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRefetch}
+            disabled={refetching}
+            className="mt-2 border-amber-700 bg-transparent text-amber-100 hover:bg-amber-900/40 hover:text-amber-50"
           >
-            {copied ? (
-              <Check className="w-4 h-4 text-green-400" />
-            ) : (
-              <Copy className="w-4 h-4" />
-            )}
-          </button>
-        </pre>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleRefetch}
-          disabled={refetching}
-          className="border-amber-700 bg-transparent text-amber-100 hover:bg-amber-900/40 hover:text-amber-50"
-        >
-          <RefreshCw
-            className={`w-4 h-4 mr-2 ${refetching ? "animate-spin" : ""}`}
-          />
-          I've logged in — recheck
-        </Button>
+            <RefreshCw
+              className={`w-4 h-4 mr-2 ${refetching ? "animate-spin" : ""}`}
+            />
+            I've signed in. Check again
+          </Button>
+        </details>
       </DialogContent>
     </Dialog>
   );

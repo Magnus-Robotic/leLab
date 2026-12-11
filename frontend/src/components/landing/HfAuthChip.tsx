@@ -38,13 +38,13 @@ const HfAuthChip: React.FC = () => {
         type="button"
         onClick={() => setDialogOpen(true)}
         className="inline-flex items-center gap-2 rounded-full border border-amber-700/60 bg-amber-950/40 px-3 py-1 text-xs text-amber-100 hover:bg-amber-900/40 transition-colors"
-        aria-label="Hugging Face not configured — show login instructions"
+        aria-label="Sign in to Hugging Face"
       >
         <span
           className="h-2 w-2 rounded-full bg-amber-400"
           aria-hidden="true"
         />
-        <span>HF not configured</span>
+        <span>Sign in to Hugging Face</span>
       </button>
       <HfAuthDialog open={dialogOpen} onOpenChange={setDialogOpen} />
     </>

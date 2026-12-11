@@ -72,6 +72,7 @@ const CameraConfiguration: React.FC<CameraConfigurationProps> = ({
     cameras: availableCameras,
     isLoading: isLoadingCameras,
     refresh: refreshCameras,
+    browserAccess,
   } = useAvailableCameras();
   const [selectedCameraIndex, setSelectedCameraIndex] = useState<string>("");
   const [cameraName, setCameraName] = useState("");
@@ -199,6 +200,18 @@ const CameraConfiguration: React.FC<CameraConfigurationProps> = ({
       <h3 className="text-lg font-semibold text-white border-b border-gray-700 pb-2">
         {readOnly ? "Cameras" : "Camera Configuration"}
       </h3>
+
+      {browserAccess !== "granted" && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-700 bg-amber-950/40 p-3 text-sm text-amber-100"
+        >
+          {browserAccess === "denied"
+            ? "The browser blocked the camera, so previews can't show. Click the camera or lock icon at the left of the address bar, choose Allow for Camera, then reload the page."
+            : "This browser can't show camera previews here. Open LeLab in Chrome or Edge at http://localhost:8000 to see them."}{" "}
+          Recording still uses the cameras in the list.
+        </div>
+      )}
 
       {/* Add Camera Section — hidden in read-only mode (cameras are managed on
           the Calibration page, not added here). */}

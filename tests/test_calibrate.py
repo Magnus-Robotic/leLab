@@ -125,3 +125,19 @@ def test_cleanup_device_force_releases_and_clears_when_disconnect_fails() -> Non
 
     assert device.bus.port_handler.closed is True  # force-released despite failure
     assert mgr.device is None  # handle cleared so a new calibration can start
+
+
+def test_a_missing_motor_says_what_to_check_and_keeps_the_details() -> None:
+    from lelab.calibrate import MOTOR_CHECK_HINT, explain_calibration_error
+
+    raw = "FeetechMotorsBus motor check failed on port 'COM5':\n\nMissing motor IDs:\n  - 4 (expected model: 777)"
+    text = explain_calibration_error(RuntimeError(raw))
+
+    assert text.startswith(MOTOR_CHECK_HINT)
+    assert "Missing motor IDs" in text and "- 4" in text
+
+
+def test_other_calibration_errors_pass_through() -> None:
+    from lelab.calibrate import explain_calibration_error
+
+    assert explain_calibration_error(ValueError("bad range")) == "bad range"

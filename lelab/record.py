@@ -34,8 +34,11 @@ from lerobot.teleoperators.so_leader import SO101LeaderConfig
 from .dataset_repair import DatasetRepairError, repair_local_dataset
 from .utils.config import setup_calibration_files, with_lelab_tag
 from .utils.devices import safe_disconnect_device
+from .utils.soft_start import ease_follower_to_leader
 
 logger = logging.getLogger(__name__)
+
+LOCAL_DATASET_NAMESPACE = "local"
 
 # Global variables for recording state
 recording_active = False
@@ -89,6 +92,22 @@ class UploadRequest(BaseModel):
 
 class DatasetInfoRequest(BaseModel):
     dataset_repo_id: str
+
+
+def _normalize_dataset_repo_id(repo_id: str) -> str:
+    """Return a LeRobot-compatible dataset ID while preserving Hub IDs.
+
+    The landing page deliberately accepts a bare dataset name while the user is
+    not authenticated. LeRobot still requires an ``owner/name`` ID for local
+    recordings, so local-only recordings use a reserved local namespace.
+    """
+    if "/" in repo_id:
+        namespace, name = repo_id.split("/", 1)
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+        return f"{namespace}/{name}"
+
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", repo_id)
+    return f"{LOCAL_DATASET_NAMESPACE}/{name}"
 
 
 def _platform_backend():
@@ -247,12 +266,7 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
         # recording over an invalid character. HF repo names allow only
         # [A-Za-z0-9._-]; everything else becomes "_".
         if request.dataset_repo_id:
-            if "/" in request.dataset_repo_id:
-                namespace, name = request.dataset_repo_id.split("/", 1)
-                name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-                request.dataset_repo_id = f"{namespace}/{name}"
-            else:
-                request.dataset_repo_id = re.sub(r"[^A-Za-z0-9._-]", "_", request.dataset_repo_id)
+            request.dataset_repo_id = _normalize_dataset_repo_id(request.dataset_repo_id)
         # Stamp the repo_id with a timestamp (matches lerobot-record CLI behavior),
         # so each session lands in a unique directory and the frontend gets the
         # final id back in the response and status payload.
@@ -649,7 +663,7 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
         if looks_like_auth:
             return {
                 "success": False,
-                "message": "You're not logged into the Hugging Face Hub. Run `hf auth login` in your terminal, then retry.",
+                "message": "You're not signed in to Hugging Face. Click Sign in to Hugging Face at the top of LeLab, paste your token, then try again.",
                 "docs_url": "https://huggingface.co/docs/huggingface_hub/en/quick-start#authentication",
             }
         return {"success": False, "message": f"Failed to upload dataset: {str(e)}"}
@@ -775,6 +789,8 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
         if teleop is not None:
             teleop.configure()
         logger.info("✅ Devices ready")
+        if teleop is not None:
+            ease_follower_to_leader(robot, teleop, logger)
 
         # Expose the connected robot so /camera-feed can stream its cameras'
         # latest frames during the session (cleared in the finally below). Set
