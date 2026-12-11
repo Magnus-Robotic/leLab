@@ -85,6 +85,7 @@ from .utils import config
 from .utils.config import (
     FOLLOWER_CONFIG_PATH,
     LEADER_CONFIG_PATH,
+    adopt_cli_calibrations,
     delete_robot_record,
     detect_port_after_disconnect,
     find_available_ports,
@@ -296,7 +297,7 @@ job_registry.set_on_progress(manager.notify_job_progress)
 
 @app.get("/get-configs")
 def get_configs():
-    # Get all available calibration configs
+    adopt_cli_calibrations()
     leader_configs = [os.path.basename(f) for f in glob.glob(os.path.join(LEADER_CONFIG_PATH, "*.json"))]
     follower_configs = [os.path.basename(f) for f in glob.glob(os.path.join(FOLLOWER_CONFIG_PATH, "*.json"))]
 
@@ -948,7 +949,7 @@ def get_calibration_configs(device_type: str):
         else:
             return {"success": False, "message": "Invalid device type"}
 
-        # Get all JSON files in the config directory
+        adopt_cli_calibrations()
         configs = []
         if os.path.exists(config_path):
             for file in os.listdir(config_path):

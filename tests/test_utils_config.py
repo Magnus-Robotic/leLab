@@ -194,3 +194,21 @@ def test_with_lelab_tag_dedupes() -> None:
 
     # Caller-supplied LeLab is not duplicated, and order is preserved.
     assert with_lelab_tag(["robotics", LELAB_TAG, "lerobot"]) == ["robotics", LELAB_TAG, "lerobot"]
+
+
+def test_calibrations_saved_by_the_command_line_show_up_in_lelab(tmp_path, monkeypatch) -> None:
+    from lelab.utils import config
+
+    lelab_dir = tmp_path / "so_follower"
+    cli_dir = tmp_path / "so101_follower"
+    cli_dir.mkdir()
+    (cli_dir / "arm1.json").write_text('{"from": "cli"}')
+    lelab_dir.mkdir()
+    (lelab_dir / "arm2.json").write_text('{"from": "lelab"}')
+    (cli_dir / "arm2.json").write_text('{"from": "cli"}')
+    monkeypatch.setattr(config, "CLI_CALIBRATION_DIRS", {str(lelab_dir): [str(cli_dir)]})
+
+    config.adopt_cli_calibrations()
+
+    assert (lelab_dir / "arm1.json").read_text() == '{"from": "cli"}'
+    assert (lelab_dir / "arm2.json").read_text() == '{"from": "lelab"}'
