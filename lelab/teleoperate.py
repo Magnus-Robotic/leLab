@@ -25,6 +25,7 @@ from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
 from .utils.config import setup_calibration_files
 from .utils.devices import safe_disconnect_device
+from .utils.soft_start import ease_follower_to_leader
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +192,7 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
         robot.configure()
         teleop_device.configure()
         logger.info("Successfully connected to both devices")
+        ease_follower_to_leader(robot, teleop_device, logger)
 
         current_robot = robot
         current_teleop = teleop_device

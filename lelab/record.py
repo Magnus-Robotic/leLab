@@ -34,6 +34,7 @@ from lerobot.teleoperators.so_leader import SO101LeaderConfig
 from .dataset_repair import DatasetRepairError, repair_local_dataset
 from .utils.config import setup_calibration_files, with_lelab_tag
 from .utils.devices import safe_disconnect_device
+from .utils.soft_start import ease_follower_to_leader
 
 logger = logging.getLogger(__name__)
 
@@ -788,6 +789,8 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
         if teleop is not None:
             teleop.configure()
         logger.info("✅ Devices ready")
+        if teleop is not None:
+            ease_follower_to_leader(robot, teleop, logger)
 
         # Expose the connected robot so /camera-feed can stream its cameras'
         # latest frames during the session (cleared in the finally below). Set
