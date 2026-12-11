@@ -15,6 +15,32 @@ interface UseAvailableCamerasOptions {
   enabled?: boolean;
 }
 
+export type BrowserCameraAccess = "granted" | "denied" | "unavailable";
+
+async function listBrowserCameras(): Promise<{
+  access: BrowserCameraAccess;
+  devices: { deviceId: string; label: string }[];
+}> {
+  const media = navigator.mediaDevices;
+  if (!media?.enumerateDevices) return { access: "unavailable", devices: [] };
+  let access: BrowserCameraAccess = "granted";
+  try {
+    const probe = await media.getUserMedia({ video: true });
+    probe.getTracks().forEach((t) => t.stop());
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : "";
+    if (name === "NotAllowedError" || name === "SecurityError") access = "denied";
+  }
+  try {
+    const devices = (await media.enumerateDevices())
+      .filter((d) => d.kind === "videoinput")
+      .map((d) => ({ deviceId: d.deviceId, label: d.label }));
+    return { access, devices };
+  } catch {
+    return { access, devices: [] };
+  }
+}
+
 /**
  * Enumerates cv2 camera indices from `/available-cameras` and merges each
  * with the matching browser deviceId (by AVFoundation localizedName) so
@@ -27,21 +53,14 @@ export function useAvailableCameras({
   const { baseUrl, fetchWithHeaders } = useApi();
   const [cameras, setCameras] = useState<AvailableCamera[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [browserAccess, setBrowserAccess] = useState<BrowserCameraAccess>("granted");
 
   const refresh = useCallback(async (): Promise<AvailableCamera[]> => {
     setIsLoading(true);
     try {
-      // Need a permission grant before enumerateDevices() returns labels.
-      try {
-        const probe = await navigator.mediaDevices.getUserMedia({ video: true });
-        probe.getTracks().forEach((t) => t.stop());
-      } catch {
-        // ignore — we'll still try to enumerate, just without labels
-      }
-
-      const browserDevices = (await navigator.mediaDevices.enumerateDevices())
-        .filter((d) => d.kind === "videoinput")
-        .map((d) => ({ deviceId: d.deviceId, label: d.label }));
+      const browser = await listBrowserCameras();
+      setBrowserAccess(browser.access);
+      const browserDevices = browser.devices;
 
       const r = await fetchWithHeaders(`${baseUrl}/available-cameras`);
       if (!r.ok) {
@@ -92,11 +111,12 @@ export function useAvailableCameras({
   useEffect(() => {
     if (!enabled) return;
     refresh();
+    const media = navigator.mediaDevices;
+    if (!media) return;
     const handler = () => refresh();
-    navigator.mediaDevices.addEventListener("devicechange", handler);
-    return () =>
-      navigator.mediaDevices.removeEventListener("devicechange", handler);
+    media.addEventListener("devicechange", handler);
+    return () => media.removeEventListener("devicechange", handler);
   }, [enabled, refresh]);
 
-  return { cameras, isLoading, refresh };
+  return { cameras, isLoading, refresh, browserAccess };
 }
