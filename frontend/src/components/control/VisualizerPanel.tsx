@@ -5,6 +5,32 @@ import { cn } from "@/lib/utils";
 import UrdfViewer from "../UrdfViewer";
 import Logo from "@/components/Logo";
 
+class ViewerBoundary extends React.Component<
+  { children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.warn("3D view unavailable, page kept open:", error?.message);
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="w-full h-full min-h-[50vh] flex items-center justify-center p-6 text-center text-sm text-gray-400">
+          3D view is not available in this browser. This does not stop teleoperation.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 interface VisualizerPanelProps {
   onGoBack: () => void;
   className?: string;
@@ -39,7 +65,9 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
           <h2 className="text-xl font-medium text-gray-200">Teleoperation</h2>
         </div>
         <div className="flex-1 bg-black rounded border border-gray-800 min-h-[50vh] lg:min-h-0">
-          <UrdfViewer />
+          <ViewerBoundary>
+            <UrdfViewer />
+          </ViewerBoundary>
         </div>
       </div>
       {rightSlot && (
