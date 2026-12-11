@@ -550,9 +550,16 @@ const Calibration = () => {
           <Alert className="mb-6 bg-amber-900/40 border-amber-700 text-amber-100">
             <AlertCircle className="h-4 w-4" />
             <AlertDescription>
-              Open Calibration from a robot's gear icon on the Landing page.
-              Each robot has its own calibration; running this page directly is
-              not supported.
+              Each robot has its own calibration, so this page needs to know
+              which robot you mean.{" "}
+              <button
+                type="button"
+                onClick={() => navigate("/")}
+                className="underline font-semibold hover:text-white"
+              >
+                Go to the home page
+              </button>
+              , then click the gear icon next to your robot.
             </AlertDescription>
           </Alert>
         )}
@@ -862,7 +869,10 @@ const Calibration = () => {
                   <Alert className="bg-red-900/50 border-red-700 text-red-200">
                     <XCircle className="h-4 w-4" />
                     <AlertDescription>
-                      <strong>Error:</strong> {calibrationStatus.error}
+                      <div className="whitespace-pre-line">
+                        <strong>Calibration stopped.</strong>{" "}
+                        {calibrationStatus.error}
+                      </div>
                     </AlertDescription>
                   </Alert>
                 ))}

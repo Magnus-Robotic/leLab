@@ -100,6 +100,27 @@ class CalibrationRequest:
     robot_name: str | None = None  # When set, write port + config back into the robot record on success
 
 
+MOTOR_CHECK_HINT = (
+    "A motor did not answer. Check that the arm's power supply is plugged in and switched on, "
+    "and that every cable between the motors is pushed in all the way, then try again."
+)
+PORT_BUSY_HINT = (
+    "The arm's USB port is busy. Stop teleoperation or recording on the other pages, "
+    "or unplug the arm's USB cable and plug it back in, then try again."
+)
+
+
+def explain_calibration_error(exc: BaseException) -> str:
+    """The reason calibration failed, with what to do about it first."""
+    text = str(exc).strip() or type(exc).__name__
+    lowered = text.lower()
+    if "missing motor ids" in lowered or "motor check failed" in lowered:
+        return f"{MOTOR_CHECK_HINT}\n\n{text}"
+    if "access is denied" in lowered or "permission denied" in lowered or "could not open port" in lowered:
+        return f"{PORT_BUSY_HINT}\n\n{text}"
+    return text
+
+
 class CalibrationManager:
     """Manages calibration process for the web interface"""
 
@@ -212,7 +233,7 @@ class CalibrationManager:
         except Exception as e:
             logger.error(f"Error starting calibration: {e}")
             self._update_status(
-                calibration_active=False, status="error", error=str(e), message="Failed to start calibration"
+                calibration_active=False, status="error", error=explain_calibration_error(e), message="Failed to start calibration"
             )
             return {"success": False, "message": str(e)}
 
@@ -330,7 +351,7 @@ class CalibrationManager:
         except Exception as e:
             logger.error(f"Calibration error: {e}")
             logger.error(traceback.format_exc())
-            # Ensure cleanup happens even on error
+            self._update_status(error=explain_calibration_error(e))
             self._cleanup_and_finish(f"Calibration failed: {e}", status="error")
         finally:
             # Ensure we always clean up and reset the active flag
