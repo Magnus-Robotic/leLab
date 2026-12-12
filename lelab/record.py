@@ -255,12 +255,12 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
     if _teleoperate.teleoperation_active:
         _teleoperate.handle_stop_teleoperation()
     if request.robot_name:
-        from .arms import resolve_robot
+        from .arms import current_ports
 
-        fresh = resolve_robot(request.robot_name)
-        if fresh is not None:
-            request.leader_port = fresh.get("leader_port") or request.leader_port
-            request.follower_port = fresh.get("follower_port") or request.follower_port
+        today = current_ports(request.robot_name)
+        if today is not None:
+            request.leader_port = today["leader"]
+            request.follower_port = today["follower"]
 
     # Claim the active flag under the lock so two concurrent starts can't both
     # pass the precondition check.

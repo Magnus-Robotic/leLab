@@ -20,7 +20,6 @@ interface Row {
 
 interface ArmResult {
   label: string;
-  port: string;
   ok: boolean;
   busy?: boolean;
   message: string;
@@ -89,7 +88,6 @@ function rowsFrom(data: CheckResponse): Row[] {
     name: capitalize(arm.label),
     state: arm.ok ? "pass" : "fail",
     message: arm.message,
-    note: arm.port || undefined,
   }));
   rows.push({
     key: "torch",
@@ -118,18 +116,14 @@ const HardwareCheck: React.FC<{ robot: RobotRecord | null }> = ({ robot }) => {
   const [connectOpen, setConnectOpen] = useState(false);
   const { auth } = useHfAuth();
 
-  const leaderPort = robot?.leader_port ?? "";
-  const followerPort = robot?.follower_port ?? "";
+  const robotName = robot?.name ?? "";
 
   const runCheck = useCallback(async () => {
     setChecking(true);
     setFailed(false);
     try {
       const params = new URLSearchParams();
-      if (robot) {
-        params.set("leader_port", leaderPort);
-        params.set("follower_port", followerPort);
-      }
+      if (robotName) params.set("robot_name", robotName);
       const res = await fetchWithHeaders(`${baseUrl}/hardware/check?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: CheckResponse = await res.json();
@@ -139,7 +133,7 @@ const HardwareCheck: React.FC<{ robot: RobotRecord | null }> = ({ robot }) => {
     } finally {
       setChecking(false);
     }
-  }, [baseUrl, fetchWithHeaders, robot, leaderPort, followerPort]);
+  }, [baseUrl, fetchWithHeaders, robotName]);
 
   useEffect(() => {
     if (auth.status === "loading") return;

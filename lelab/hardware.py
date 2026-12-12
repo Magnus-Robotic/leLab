@@ -323,10 +323,9 @@ def handle_hardware_check(
     record.release_if_stuck()
     sessions = _sessions()
     if robot_name:
-        resolved = arm_identity.resolve_robot(robot_name)
-        if resolved is not None:
-            leader_port = resolved.get("leader_port") or ""
-            follower_port = resolved.get("follower_port") or ""
+        today = arm_identity.current_ports(robot_name)
+        if today is not None:
+            leader_port, follower_port = today["leader"], today["follower"]
     arms = []
     for port, label in ((follower_port, "follower arm"), (leader_port, "leader arm")):
         if port is None:
@@ -336,9 +335,7 @@ def handle_hardware_check(
         "torch": _torch_status(),
         "hf": _hf_status(),
         "arms": arms,
-        "ports": _list_ports(),
         "sessions": sessions,
-        "held_ports": held_ports(),
     }
 
 

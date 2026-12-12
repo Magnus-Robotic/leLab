@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -31,8 +30,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import Logo from "@/components/Logo";
-import PortDetectionButton from "@/components/ui/PortDetectionButton";
-import PortDetectionModal from "@/components/ui/PortDetectionModal";
+import ArmSetup from "@/components/calibration/ArmSetup";
 import { useApi } from "@/contexts/ApiContext";
 import { isMotorRangeComplete } from "@/lib/calibrationTargets";
 import CameraConfiguration, {
@@ -85,7 +83,7 @@ const Calibration = () => {
   const demoVideoRef = useRef<HTMLDivElement>(null);
 
   const [deviceType, setDeviceType] = useState<string>("teleop");
-  const [port, setPort] = useState<string>("");
+  const [armsReady, setArmsReady] = useState(false);
   const [robot, setRobot] = useState<RobotRecord | null>(null);
   const [cameras, setCameras] = useState<CameraConfig[]>([]);
   // Off by default so merely opening the calibration page never grabs a camera.
@@ -125,11 +123,6 @@ const Calibration = () => {
         ? "robot"
         : "teleop";
       setDeviceType(defaultDevice);
-      setPort(
-        defaultDevice === "teleop"
-          ? r.leader_port || ""
-          : r.follower_port || ""
-      );
       setCameras(r.cameras ?? []);
     })();
     return () => {
@@ -167,11 +160,6 @@ const Calibration = () => {
       }
     };
   }, []);
-
-  const [showPortDetection, setShowPortDetection] = useState(false);
-  const [detectionRobotType, setDetectionRobotType] = useState<
-    "leader" | "follower"
-  >("leader");
 
   const [calibrationStatus, setCalibrationStatus] = useState<CalibrationStatus>(
     {
@@ -239,18 +227,12 @@ const Calibration = () => {
       });
       return;
     }
-    if (!port) {
-      toast({
-        title: "Missing port",
-        description: "Set the device's serial port before starting.",
-        variant: "destructive",
-      });
-      return;
-    }
 
     const request: CalibrationRequest = {
       device_type: deviceType,
-      port: port,
+      port:
+        (deviceType === "teleop" ? robot?.leader_port : robot?.follower_port) ??
+        "",
       config_file: robotName,
       robot_name: robotName,
     };
@@ -382,39 +364,20 @@ const Calibration = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPolling]);
 
-  // Load default port when device type changes (skip when arriving from a tile —
-  // the robot-record prefill above wins)
-  useEffect(() => {
-    const loadDefaultPort = async () => {
-      if (!deviceType) return;
-      if (robotName) return;
 
-      try {
-        const robotType = deviceType === "robot" ? "follower" : "leader";
-        const response = await fetchWithHeaders(
-          `${baseUrl}/robot-port/${robotType}`
-        );
-        const data = await response.json();
-        if (data.status === "success") {
-          const portToUse = data.saved_port || data.default_port;
-          if (portToUse) {
-            setPort(portToUse);
-          }
-        }
-      } catch (error) {
-        console.error("Error loading default port:", error);
-      }
-    };
-
-    loadDefaultPort();
-  }, [deviceType, robotName, baseUrl, fetchWithHeaders]);
+  const handleArmsChanged = useCallback(
+    (ready: boolean) => {
+      setArmsReady(ready);
+      if (!ready) return;
+      void (async () => {
+        await fetchRobot();
+      })();
+    },
+    [fetchRobot]
+  );
 
   const handleDeviceTypeChange = (next: string) => {
     setDeviceType(next);
-    if (!robot) return;
-    setPort(
-      next === "teleop" ? robot.leader_port || "" : robot.follower_port || ""
-    );
   };
 
   // Refresh the robot record when a calibration completes so the checklist
@@ -431,51 +394,9 @@ const Calibration = () => {
         ? "robot"
         : "teleop";
       setDeviceType(nextDevice);
-      setPort(
-        nextDevice === "teleop"
-          ? r.leader_port || ""
-          : r.follower_port || ""
-      );
     })();
   }, [calibrationStatus.status, fetchRobot]);
 
-  const handlePortDetection = () => {
-    const robotType = deviceType === "robot" ? "follower" : "leader";
-    setDetectionRobotType(robotType);
-    setShowPortDetection(true);
-  };
-
-  // Write the port for the current side straight into the robot record, so a
-  // re-detected USB port (which shuffles on reboot/reconnect) sticks without
-  // needing a full re-calibration. Mirrors the camera write-back above.
-  const persistPort = useCallback(
-    async (nextPort: string) => {
-      if (!robotName || !nextPort) return;
-      const field = deviceType === "robot" ? "follower_port" : "leader_port";
-      // Skip redundant writes when the value already matches the record.
-      if (robot && robot[field] === nextPort) return;
-      try {
-        const res = await fetchWithHeaders(
-          `${baseUrl}/robots/${encodeURIComponent(robotName)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ [field]: nextPort }),
-          }
-        );
-        const data = await res.json();
-        if (data.robot) setRobot(data.robot);
-      } catch (e) {
-        console.error("Failed to save port to robot record:", e);
-      }
-    },
-    [robotName, deviceType, robot, baseUrl, fetchWithHeaders]
-  );
-
-  const handlePortDetected = (detectedPort: string) => {
-    setPort(detectedPort);
-    persistPort(detectedPort);
-  };
 
   const getStatusDisplay = () => {
     switch (calibrationStatus.status) {
@@ -578,7 +499,7 @@ const Calibration = () => {
                   htmlFor="deviceType"
                   className="text-sm font-medium text-slate-300"
                 >
-                  Device Type *
+                  Which arm to calibrate
                 </Label>
                 <Select
                   value={deviceType}
@@ -589,38 +510,22 @@ const Calibration = () => {
                   </SelectTrigger>
                   <SelectContent className="bg-slate-800 border-slate-700 text-white">
                     <SelectItem value="teleop" className="hover:bg-slate-700">
-                      Teleoperator (Leader)
+                      Leader arm (the one you move)
                     </SelectItem>
                     <SelectItem value="robot" className="hover:bg-slate-700">
-                      Robot (Follower)
+                      Follower arm (the robot)
                     </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="space-y-2">
-                <Label
-                  htmlFor="port"
-                  className="text-sm font-medium text-slate-300"
-                >
-                  Port *
-                </Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="port"
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                    onBlur={(e) => persistPort(e.target.value)}
-                    placeholder="/dev/tty.usbmodem..."
-                    className="bg-slate-700 border-slate-600 text-white rounded-md flex-1"
-                  />
-                  <PortDetectionButton
-                    onClick={handlePortDetection}
-                    robotType={deviceType === "robot" ? "follower" : "leader"}
-                    className="border-slate-600 hover:border-blue-500 text-slate-400 hover:text-blue-400 bg-slate-700 hover:bg-slate-600"
-                  />
-                </div>
-              </div>
+              {robotName && (
+                <ArmSetup
+                  robotName={robotName}
+                  paused={calibrationStatus.calibration_active}
+                  onArmsChanged={handleArmsChanged}
+                />
+              )}
 
               <Separator className="bg-slate-700" />
 
@@ -629,7 +534,7 @@ const Calibration = () => {
                   <Button
                     onClick={handleStartCalibration}
                     className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-full py-6 text-lg"
-                    disabled={!robotName || !deviceType || !port}
+                    disabled={!robotName || !deviceType || !armsReady}
                     data-tour="calibration-start"
                   >
                     <Play className="w-5 h-5 mr-2" />
@@ -663,7 +568,7 @@ const Calibration = () => {
                         robot.leader_config ? "text-slate-200" : "text-slate-400"
                       }
                     >
-                      Leader (Teleoperator)
+                      Leader arm
                     </span>
                   </div>
                   <div className="flex items-center gap-2 text-sm">
@@ -679,7 +584,7 @@ const Calibration = () => {
                           : "text-slate-400"
                       }
                     >
-                      Follower (Robot)
+                      Follower arm
                     </span>
                   </div>
                 </div>
@@ -975,13 +880,6 @@ const Calibration = () => {
           </Card>
         )}
       </div>
-
-      <PortDetectionModal
-        open={showPortDetection}
-        onOpenChange={setShowPortDetection}
-        robotType={detectionRobotType}
-        onPortDetected={handlePortDetected}
-      />
     </div>
   );
 };

@@ -195,14 +195,11 @@ class CalibrationManager:
                 return {"success": False, "message": "Calibration already active"}
             label = _arm_label(request.device_type)
             if request.robot_name:
-                from .arms import resolve_robot
+                from .arms import current_ports
 
-                fresh = resolve_robot(request.robot_name)
-                role_port = (fresh or {}).get(
-                    "follower_port" if request.device_type == "robot" else "leader_port"
-                )
-                if role_port:
-                    request.port = role_port
+                today = current_ports(request.robot_name)
+                if today is not None:
+                    request.port = today["follower" if request.device_type == "robot" else "leader"]
             from . import hardware
 
             problem = hardware.preflight_arms([(request.port, label)])

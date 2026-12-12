@@ -195,6 +195,7 @@ const Landing = () => {
     );
 
     const recordingConfig = {
+      robot_name: robot.name,
       leader_port: robot.leader_port,
       follower_port: robot.follower_port,
       leader_config: robot.leader_config,

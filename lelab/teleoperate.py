@@ -128,12 +128,12 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
     if teleoperation_active:
         handle_stop_teleoperation()
     if request.robot_name:
-        from .arms import resolve_robot
+        from .arms import current_ports
 
-        fresh = resolve_robot(request.robot_name)
-        if fresh is not None:
-            request.leader_port = fresh.get("leader_port") or request.leader_port
-            request.follower_port = fresh.get("follower_port") or request.follower_port
+        today = current_ports(request.robot_name)
+        if today is not None:
+            request.leader_port = today["leader"]
+            request.follower_port = today["follower"]
 
     with _state_lock:
         if teleoperation_active:

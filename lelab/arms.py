@@ -176,6 +176,33 @@ def resolve_robot(name: str, adapters: list[Adapter] | None = None) -> dict | No
     return record
 
 
+def current_ports(name: str) -> dict[str, str] | None:
+    """Each role's port today, or "" when that arm isn't plugged in. Never a stale cached port."""
+    record = config.get_robot_record(name)
+    if record is None:
+        return None
+    try:
+        adapters = list_adapters()
+    except Exception as exc:
+        logger.warning("Could not list USB adapters: %s", exc)
+        return {role: record.get(f"{role}_port") or "" for role in ROLES}
+    resolved, updates = resolve(record, adapters)
+    if updates:
+        config.save_robot_record(name, updates, allow_create=False)
+    ports = {role: (found.port if found else "") for role, found in resolved.items()}
+    for role in ROLES:
+        if ports[role] or _has_identity(record, role):
+            continue
+        cached = record.get(f"{role}_port") or ""
+        if cached and cached in _all_ports():
+            ports[role] = cached
+    return ports
+
+
+def _all_ports() -> list[str]:
+    return [p.device for p in _comports()]
+
+
 def resolve_all_robots() -> list[dict]:
     try:
         adapters = list_adapters()

@@ -201,6 +201,39 @@ def test_a_stored_serial_is_never_matched_by_its_old_port(usb):
     assert resolved["leader"].port == "COM9"
 
 
+def test_a_stale_port_that_now_belongs_to_the_other_arm_is_never_used(usb):
+    from lelab import arms
+
+    _robot(leader_serial="LEAD", follower_serial="FOLL", leader_port="COM3", follower_port="COM4")
+    _plug(usb, "COM4", "LEAD")
+    assert arms.current_ports("bench") == {"leader": "COM4", "follower": ""}
+
+
+def test_an_arm_on_an_unusual_adapter_keeps_working_by_its_port(monkeypatch):
+    from lelab import arms
+
+    _robot(leader_port="COM3", follower_port="COM4")
+    monkeypatch.setattr(
+        arms, "_comports", lambda: [_Port("COM3", 0x2E8A, 0x000A), _Port("COM4", 0x2E8A, 0x000A)]
+    )
+    assert arms.current_ports("bench") == {"leader": "COM3", "follower": "COM4"}
+
+
+def test_starting_teleop_uses_todays_ports(usb, monkeypatch):
+    from lelab import hardware, teleoperate
+
+    seen = {}
+    monkeypatch.setattr(hardware, "preflight_arms", lambda pairs: seen.update(dict(pairs)) or "stop here")
+    _robot(leader_serial="LEAD", follower_serial="FOLL", leader_port="COM3", follower_port="COM4")
+    _plug(usb, "COM8", "FOLL")
+    _plug(usb, "COM9", "LEAD")
+    request = teleoperate.TeleoperateRequest(
+        leader_port="COM3", follower_port="COM4", leader_config="l", follower_config="f", robot_name="bench"
+    )
+    teleoperate.handle_start_teleoperation(request)
+    assert seen == {"COM8": "follower arm", "COM9": "leader arm"}
+
+
 def test_an_unplugged_follower_is_named_without_a_port(usb):
     from lelab import arms
 

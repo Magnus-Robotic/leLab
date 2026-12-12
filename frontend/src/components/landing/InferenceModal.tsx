@@ -227,6 +227,7 @@ const InferenceModal: React.FC<Props> = ({
     }
     try {
       await startInference(baseUrl, fetchWithHeaders, {
+        robot_name: robot.name,
         follower_port: robot.follower_port,
         follower_config: robot.follower_config,
         policy_ref: selectedRef,
