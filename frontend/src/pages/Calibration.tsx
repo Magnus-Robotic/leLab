@@ -32,7 +32,12 @@ import { useToast } from "@/hooks/use-toast";
 import Logo from "@/components/Logo";
 import ArmSetup from "@/components/calibration/ArmSetup";
 import { useApi } from "@/contexts/ApiContext";
-import { isMotorRangeComplete } from "@/lib/calibrationTargets";
+import {
+  FULL_TURN_MOTORS,
+  isMotorRangeComplete,
+  jointName,
+  motorRangeProgress,
+} from "@/lib/calibrationTargets";
 import CameraConfiguration, {
   CameraConfig,
 } from "@/components/recording/CameraConfiguration";
@@ -624,23 +629,25 @@ const Calibration = () => {
                         {Object.entries(calibrationStatus.recorded_ranges).map(
                           ([motor, range]) => {
                             const totalRange = range.max - range.min;
-                            const currentOffset = range.current - range.min;
-                            const progressPercent =
-                              totalRange > 0
-                                ? (currentOffset / totalRange) * 100
-                                : 50;
-                            const rangeComplete = isMotorRangeComplete(
+                            const fullTurn = FULL_TURN_MOTORS.includes(motor);
+                            const progress = motorRangeProgress(
                               calibrationStatus.device_type,
                               motor,
                               totalRange
                             );
+                            const rangeComplete = progress >= 1;
 
                             return (
-                              <div key={motor} className="space-y-2">
+                              <div
+                                key={motor}
+                                className="space-y-1"
+                                data-testid={`joint-${motor}`}
+                                data-complete={rangeComplete}
+                              >
                                 <div className="flex items-center justify-between">
                                   <div className="flex items-center gap-2">
                                     <span className="text-white font-semibold text-sm">
-                                      {motor}
+                                      {jointName(motor)}
                                     </span>
                                     {rangeComplete && (
                                       <CheckCircle
@@ -649,36 +656,21 @@ const Calibration = () => {
                                       />
                                     )}
                                   </div>
-                                  <span className="text-slate-300 text-xs font-mono">
-                                    {range.current}
+                                  <span className="text-slate-400 text-xs">
+                                    {fullTurn
+                                      ? "Turns all the way round. Nothing to do."
+                                      : rangeComplete
+                                      ? "Done"
+                                      : `${Math.round(progress * 100)}%`}
                                   </span>
                                 </div>
-                                <div className="relative">
-                                  <div className="w-full bg-slate-700 rounded-full h-3">
-                                    <div
-                                      className="bg-slate-600 h-3 rounded-full relative"
-                                      style={{ width: "100%" }}
-                                    >
-                                      <div
-                                        className={`absolute top-0 w-1 h-3 rounded-full transition-all duration-100 ${
-                                          rangeComplete
-                                            ? "bg-green-400"
-                                            : "bg-yellow-400"
-                                        }`}
-                                        style={{
-                                          left: `${Math.max(
-                                            0,
-                                            Math.min(100, progressPercent)
-                                          )}%`,
-                                          transform: "translateX(-50%)",
-                                        }}
-                                      />
-                                    </div>
-                                  </div>
-                                  <div className="flex justify-between text-xs text-slate-400 mt-1">
-                                    <span>{range.min}</span>
-                                    <span>{range.max}</span>
-                                  </div>
+                                <div className="w-full bg-slate-700 rounded-full h-3 overflow-hidden">
+                                  <div
+                                    className={`h-3 rounded-full transition-all duration-150 ${
+                                      rangeComplete ? "bg-green-500" : "bg-amber-500"
+                                    }`}
+                                    style={{ width: `${Math.round(progress * 100)}%` }}
+                                  />
                                 </div>
                               </div>
                             );
@@ -733,9 +725,9 @@ const Calibration = () => {
                     <Alert className="bg-purple-900/50 border-purple-700 text-purple-200">
                       <Activity className="h-4 w-4" />
                       <AlertDescription>
-                        <strong>Important:</strong> Move EACH joint through its
-                        full range. A check appears next to each joint once its
-                        range is wide enough.
+                        Move each joint slowly from one end to the other. Its
+                        bar fills up and turns green when it has gone far
+                        enough.
                       </AlertDescription>
                     </Alert>
                   </div>
