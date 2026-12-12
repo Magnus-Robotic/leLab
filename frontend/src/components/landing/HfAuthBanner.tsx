@@ -16,7 +16,7 @@ const HfAuthBanner: React.FC = () => {
         <AlertCircle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
         <div className="flex-1 space-y-3 text-amber-100">
           <p className="text-sm font-medium">
-            Sign in to Hugging Face to train and upload
+            Connect Hugging Face to train and upload
           </p>
           <HfTokenForm />
         </div>

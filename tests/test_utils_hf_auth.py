@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 
 def test_invalidate_whoami_cache_clears_cached_value() -> None:
     from lelab.utils import hf_auth
@@ -61,3 +63,41 @@ def test_handle_hf_auth_status_returns_dict() -> None:
         assert result["username"] == "alice"
         assert "orgs" in result
         assert "login_command" in result
+
+
+def test_login_rejects_a_read_only_key_in_plain_words() -> None:
+    from lelab.utils import hf_auth
+
+    info = {"name": "alice", "auth": {"accessToken": {"role": "read"}}}
+    with (
+        patch("lelab.utils.hf_auth.whoami", return_value=info),
+        patch("lelab.utils.hf_auth.hf_login") as saved,
+        pytest.raises(ValueError, match="can only read"),
+    ):
+        hf_auth.handle_hf_login("hf_" + "a" * 30)
+    saved.assert_not_called()
+
+
+def test_login_saves_a_write_key() -> None:
+    from lelab.utils import hf_auth
+
+    info = {"name": "alice", "orgs": [], "auth": {"accessToken": {"role": "write"}}}
+    with (
+        patch("lelab.utils.hf_auth.whoami", return_value=info),
+        patch("lelab.utils.hf_auth.hf_login") as saved,
+    ):
+        result = hf_auth.handle_hf_login("hf_" + "a" * 30)
+    saved.assert_called_once()
+    assert result["username"] == "alice"
+
+
+def test_a_rejected_key_says_what_to_do(client) -> None:
+    from unittest.mock import MagicMock
+
+    from huggingface_hub.utils import HfHubHTTPError
+
+    rejected = HfHubHTTPError("401 Unauthorized", response=MagicMock(status_code=401))
+    with patch("lelab.utils.hf_auth.whoami", side_effect=rejected):
+        r = client.post("/hf-auth/login", json={"token": "hf_" + "b" * 30})
+    assert r.status_code == 401
+    assert r.json()["detail"].startswith("Hugging Face did not accept that key.")

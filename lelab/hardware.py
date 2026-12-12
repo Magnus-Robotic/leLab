@@ -225,10 +225,11 @@ def _hf_status() -> dict[str, Any]:
     with suppress(Exception):
         auth = handle_hf_auth_status()
         if auth.get("authenticated"):
-            return {"state": "pass", "message": f"Signed in to Hugging Face as {auth['username']}."}
+            return {"state": "pass", "message": f"Connected as {auth['username']}."}
     return {
         "state": "warn",
-        "message": "Not signed in to Hugging Face. You can still record; sign in to upload and train.",
+        "message": "Not connected. You can still record; connect to upload and train.",
+        "action": "connect_hf",
     }
 
 

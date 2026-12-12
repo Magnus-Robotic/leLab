@@ -127,7 +127,7 @@ export const ONBOARDING_STEPS: TourStep[] = [
     target: "training-entry",
     placement: "bottom",
     title: "Share on the Hub (optional)",
-    body: "Log in to Hugging Face to push your datasets and trained models to the Hub, so you can back them up, share them, or train in the cloud.",
+    body: "Click Connect Hugging Face to save your datasets and trained models online, so you can back them up, share them, or train in the cloud. It takes about a minute, once per computer.",
     optional: true,
     show: (s) => !s.isAuthenticated,
   },

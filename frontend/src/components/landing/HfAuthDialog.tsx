@@ -1,6 +1,4 @@
-import React, { useState } from "react";
-import { Check, Copy, RefreshCw } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import React from "react";
 import {
   Dialog,
   DialogContent,
@@ -17,77 +15,25 @@ interface HfAuthDialogProps {
 }
 
 const HfAuthDialog: React.FC<HfAuthDialogProps> = ({ open, onOpenChange }) => {
-  const { auth, refetch } = useHfAuth();
-  const [copied, setCopied] = useState(false);
-  const [refetching, setRefetching] = useState(false);
+  const { auth } = useHfAuth();
 
-  if (auth.status !== "unauthenticated") {
+  if (auth.status === "authenticated" && !open) {
     return null;
   }
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(auth.loginCommand);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch (err) {
-      console.warn("Clipboard write failed:", err);
-    }
-  };
-
-  const handleRefetch = async () => {
-    setRefetching(true);
-    try {
-      await refetch();
-    } finally {
-      setRefetching(false);
-    }
-  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="bg-gray-900 border-gray-800 text-white">
         <DialogHeader>
-          <DialogTitle className="text-amber-200">
-            Sign in to Hugging Face
-          </DialogTitle>
+          <DialogTitle className="text-amber-200">Connect Hugging Face</DialogTitle>
           <DialogDescription className="text-gray-400">
-            Uploading datasets and training need a free Hugging Face account.
+            Hugging Face stores your robot recordings online so you can train with them. It takes about a minute,
+            once per computer.
           </DialogDescription>
         </DialogHeader>
         <div className="text-gray-200">
           <HfTokenForm onSaved={() => onOpenChange(false)} />
         </div>
-        <details className="text-xs text-gray-400">
-          <summary className="cursor-pointer">Or sign in from a terminal</summary>
-          <pre className="mt-2 bg-gray-950 p-3 rounded border border-gray-700 text-xs sm:text-sm overflow-x-auto flex items-center justify-between gap-2">
-            <code className="text-green-400">{auth.loginCommand}</code>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="flex-shrink-0 text-gray-400 hover:text-gray-200 transition-colors"
-              aria-label="Copy command"
-            >
-              {copied ? (
-                <Check className="w-4 h-4 text-green-400" />
-              ) : (
-                <Copy className="w-4 h-4" />
-              )}
-            </button>
-          </pre>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleRefetch}
-            disabled={refetching}
-            className="mt-2 border-amber-700 bg-transparent text-amber-100 hover:bg-amber-900/40 hover:text-amber-50"
-          >
-            <RefreshCw
-              className={`w-4 h-4 mr-2 ${refetching ? "animate-spin" : ""}`}
-            />
-            I've signed in. Check again
-          </Button>
-        </details>
       </DialogContent>
     </Dialog>
   );

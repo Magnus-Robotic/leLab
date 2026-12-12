@@ -349,7 +349,7 @@ const JobsSection: React.FC = () => {
         <CollapsibleContent className="pt-3">
           {!hubAuthenticated && trackedCloudJobs.length === 0 ? (
             <p className="text-sm text-slate-500">
-              Sign in with Hugging Face to see your cloud jobs.
+              Connect Hugging Face (top right) to see your cloud jobs.
             </p>
           ) : trackedCloudActive.length === 0 &&
             untrackedHubActive.length === 0 &&

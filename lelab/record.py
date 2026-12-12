@@ -766,7 +766,7 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
         if looks_like_auth:
             return {
                 "success": False,
-                "message": "You're not signed in to Hugging Face. Click Sign in to Hugging Face at the top of LeLab, paste your token, then try again.",
+                "message": "Magnus Lab is not connected to Hugging Face. Click Connect Hugging Face at the top right of the home page, then try again.",
                 "docs_url": "https://huggingface.co/docs/huggingface_hub/en/quick-start#authentication",
             }
         return {"success": False, "message": f"Failed to upload dataset: {str(e)}"}
