@@ -97,6 +97,7 @@ docstring-code-format = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-vv --maxfail=10"
+markers = ["real_hardware_check: run the real arm check instead of the always-pass stub"]
 asyncio_mode = "auto"
 
 [tool.typos]

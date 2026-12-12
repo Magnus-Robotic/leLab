@@ -33,7 +33,7 @@ from lerobot.teleoperators.so_leader import SO101LeaderConfig
 
 from .dataset_repair import DatasetRepairError, repair_local_dataset
 from .utils.config import setup_calibration_files, with_lelab_tag
-from .utils.devices import safe_disconnect_device
+from .utils.devices import hold_device, release_held_devices, safe_disconnect_device
 from .utils.soft_start import ease_follower_to_leader
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,14 @@ last_recording_info: dict[str, Any] | None = (
 # Guards the start path so two concurrent POST /start-recording calls cannot
 # both pass the active-flag check.
 _state_lock = threading.Lock()
+_session_id = 0
+_preparing_since: float | None = None
+PREPARING_LIMIT_S = 120
+STOP_WHILE_PREPARING_WAIT_S = 5.0
+STUCK_MESSAGE = (
+    "Recording could not start: connecting to the arms and cameras took more than 2 minutes. "
+    "Magnus Lab let go of the arms. Check the cables and try again."
+)
 
 
 class RecordingRequest(BaseModel):
@@ -238,18 +246,32 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
         phase_start_time, \
         last_recording_info
 
+    global _session_id, _preparing_since
     from . import rollout as _rollout, teleoperate as _teleoperate
+    from .hardware import preflight_arms
+
+    release_if_stuck()
+    if _teleoperate.teleoperation_active:
+        _teleoperate.handle_stop_teleoperation()
 
     # Claim the active flag under the lock so two concurrent starts can't both
     # pass the precondition check.
     with _state_lock:
         if recording_active:
-            return {"success": False, "message": "Recording is already active"}
+            return {
+                "success": False,
+                "message": "A recording is already running. Stop it, or click Reset hardware connection on the home page.",
+            }
         if _teleoperate.teleoperation_active:
-            return {"success": False, "message": "Teleoperation is currently active. Stop it first."}
+            return {
+                "success": False,
+                "message": "Teleoperation did not stop. Click Reset hardware connection on the home page, then try again.",
+            }
         if _rollout.inference_active:
-            return {"success": False, "message": "Inference is currently active. Stop it first."}
+            return {"success": False, "message": "The robot is running a model. Stop it first."}
         recording_active = True
+        _session_id += 1
+        _preparing_since = time.time()
         recording_thread = None
         recording_events = None
         recording_config = None
@@ -260,6 +282,15 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
         current_phase = "preparing"
         phase_start_time = None
         last_recording_info = None
+
+    if not request.test_mode:
+        problem = preflight_arms(
+            [(request.follower_port, "follower arm"), (request.leader_port, "leader arm")]
+        )
+        if problem:
+            recording_active = False
+            _preparing_since = None
+            return {"success": False, "message": problem}
 
     try:
         # Sanitize the dataset name so push_to_hub never rejects a finished
@@ -284,6 +315,7 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
         }
 
         record_config = create_record_config(request)
+        mine = _session_id
 
         def recording_worker():
             global \
@@ -318,6 +350,8 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
 
                 dataset = record_with_web_events(record_config, recording_events)
                 logger.info(f"Recording completed successfully. Dataset has {dataset.num_episodes} episodes")
+                if _session_id != mine:
+                    return
                 last_recording_info = {
                     "success": True,
                     "dataset_repo_id": request.dataset_repo_id,
@@ -333,6 +367,8 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
                 # renders the message, so logger.exception() would drop the
                 # traceback. Fold it into the message instead.
                 logger.error("Recording session failed: %s\n%s", e, traceback.format_exc())
+                if _session_id != mine:
+                    return
                 current_phase = "error"
                 if recording_start_time:
                     session_end_elapsed_seconds = int(time.time() - recording_start_time)
@@ -341,21 +377,25 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
                 # count: the frontend still offers them for upload.
                 last_recording_info = {
                     "success": False,
-                    "error": str(e),
+                    "error": _explain_recording_error(e),
                     "dataset_repo_id": request.dataset_repo_id,
                     "saved_episodes": saved_episodes,
                 }
             finally:
-                if current_phase != "error":
-                    current_phase = "completed"
-                if recording_start_time:
-                    session_end_elapsed_seconds = int(time.time() - recording_start_time)
-                recording_active = False
-                recording_start_time = None
-                phase_start_time = None
-                current_episode = 1
-                saved_episodes = 0
-                logger.info("Recording session ended")
+                if _session_id == mine:
+                    if current_phase != "error":
+                        current_phase = "completed"
+                    if recording_start_time:
+                        session_end_elapsed_seconds = int(time.time() - recording_start_time)
+                    recording_active = False
+                    recording_start_time = None
+                    phase_start_time = None
+                    current_episode = 1
+                    saved_episodes = 0
+                    _clear_preparing()
+                    logger.info("Recording session ended")
+                else:
+                    logger.info("An abandoned recording session finished")
 
         recording_thread = threading.Thread(target=recording_worker, name="recording-worker", daemon=True)
         recording_thread.start()
@@ -369,8 +409,62 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
 
     except Exception as e:
         recording_active = False
+        _preparing_since = None
         logger.error(f"Failed to start recording: {e}")
         return {"success": False, "message": f"Failed to start recording: {str(e)}"}
+
+
+def _clear_preparing() -> None:
+    global _preparing_since
+    _preparing_since = None
+
+
+def _explain_recording_error(exc: BaseException) -> str:
+    return str(exc).strip() or type(exc).__name__
+
+
+def request_stop_for_reset() -> None:
+    if recording_events is not None:
+        recording_events["stop_recording"] = True
+        recording_events["exit_early"] = True
+
+
+def abandon_session(message: str) -> bool:
+    """Forget a session whose worker is stuck, so the arms can be used again."""
+    global recording_active, current_phase, phase_start_time, last_recording_info, _session_id
+    global session_end_elapsed_seconds, recording_start_time, current_robot
+    with _state_lock:
+        if not recording_active:
+            return False
+        _session_id += 1
+        if recording_start_time:
+            session_end_elapsed_seconds = int(time.time() - recording_start_time)
+        last_recording_info = {
+            "success": False,
+            "error": message,
+            "dataset_repo_id": recording_config.dataset_repo_id if recording_config else None,
+            "saved_episodes": saved_episodes,
+        }
+        current_phase = "error"
+        phase_start_time = None
+        recording_start_time = None
+        current_robot = None
+        recording_active = False
+        _clear_preparing()
+    logger.warning("Recording session abandoned: %s", message)
+    return True
+
+
+def release_if_stuck(now: float | None = None) -> bool:
+    """Time out a session that never got past preparing, and free its arms."""
+    since = _preparing_since
+    if not recording_active or current_phase != "preparing" or since is None:
+        return False
+    if (now if now is not None else time.time()) - since < PREPARING_LIMIT_S:
+        return False
+    request_stop_for_reset()
+    release_held_devices(logger, owner="recording")
+    return abandon_session(STUCK_MESSAGE)
 
 
 def handle_stop_recording() -> dict[str, Any]:
@@ -380,11 +474,19 @@ def handle_stop_recording() -> dict[str, Any]:
     if not recording_active or recording_events is None:
         return {"success": False, "message": "No recording session is active"}
 
+    was_preparing = current_phase == "preparing"
     recording_events["stop_recording"] = True
     recording_events["exit_early"] = True
     current_phase = "stopping"
     phase_start_time = None
     logger.info("Stop recording triggered from web interface")
+    if was_preparing:
+        worker = recording_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=STOP_WHILE_PREPARING_WAIT_S)
+        if worker is None or worker.is_alive():
+            release_held_devices(logger, owner="recording")
+            abandon_session("Stopped before recording began.")
     return {
         "success": True,
         "message": "Recording stop requested successfully",
@@ -426,6 +528,7 @@ def handle_rerecord_episode() -> dict[str, Any]:
 
 def handle_recording_status() -> dict[str, Any]:
     """Handle recording status request"""
+    release_if_stuck()
     # If recording is not active and phase is completed or error, indicate session has ended
     session_ended = not recording_active and current_phase in ["completed", "error"]
 
@@ -687,10 +790,14 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
     from lerobot.utils.feature_utils import hw_to_dataset_features
     from lerobot.utils.utils import log_say
 
+    from .hardware import describe_hardware_error
+
     global current_phase, phase_start_time, current_episode, saved_episodes, current_robot
 
     robot = make_robot_from_config(cfg.robot)
     teleop = make_teleoperator_from_config(cfg.teleop) if cfg.teleop is not None else None
+    hold_device(robot, "recording")
+    hold_device(teleop, "recording")
 
     teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
 
@@ -756,7 +863,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
             logger.info("✅ ROBOT CONNECTION: Robot bus connected successfully")
         except Exception as e:
             logger.error(f"❌ ROBOT CONNECTION: Failed to connect robot: {e}")
-            raise
+            raise RuntimeError(describe_hardware_error(e, "follower arm", cfg.robot.port)) from e
 
         if teleop is not None:
             try:
@@ -765,7 +872,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                 logger.info("✅ TELEOP CONNECTION: Teleoperator bus connected successfully")
             except Exception as e:
                 logger.error(f"❌ TELEOP CONNECTION: Failed to connect teleoperator: {e}")
-                raise
+                raise RuntimeError(describe_hardware_error(e, "leader arm", cfg.teleop.port)) from e
 
         # Torque is still disabled at this point, which is what writing the
         # calibration registers requires.
@@ -782,7 +889,10 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
         except Exception as e:
             logger.error(f"❌ CAMERA CONNECTION: Failed to connect cameras: {e}")
             logger.error("💡 Make sure frontend camera streams are released before recording")
-            raise
+            raise RuntimeError(
+                "A camera could not be opened. Close other apps that use the camera (video calls, the "
+                f"Camera app), unplug the camera and plug it back in, then try again.\n\n{e}"
+            ) from e
 
         logger.info("Configuring motors...")
         robot.configure()

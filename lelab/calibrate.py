@@ -38,7 +38,7 @@ from lerobot.teleoperators import (
 )
 from lerobot.utils.utils import init_logging
 
-from .utils.devices import safe_disconnect_device
+from .utils.devices import hold_device, safe_disconnect_device
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,10 @@ class CalibrationManager:
         except Exception as e:
             logger.error(f"Error starting calibration: {e}")
             self._update_status(
-                calibration_active=False, status="error", error=explain_calibration_error(e), message="Failed to start calibration"
+                calibration_active=False,
+                status="error",
+                error=explain_calibration_error(e),
+                message="Failed to start calibration",
             )
             return {"success": False, "message": str(e)}
 
@@ -313,6 +316,7 @@ class CalibrationManager:
                 self.device = make_robot_from_config(config)
             else:
                 self.device = make_teleoperator_from_config(config)
+            hold_device(self.device, "calibration")
 
             logger.info("Connecting to device...")
             self.device.connect(calibrate=False)

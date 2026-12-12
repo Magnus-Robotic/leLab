@@ -24,13 +24,14 @@ from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
 from .utils.config import setup_calibration_files
-from .utils.devices import safe_disconnect_device
+from .utils.devices import hold_device, safe_disconnect_device
 from .utils.soft_start import ease_follower_to_leader
 
 logger = logging.getLogger(__name__)
 
 # Global variables for teleoperation state
 teleoperation_active = False
+_session_id = 0
 teleoperation_thread: threading.Thread | None = None
 current_robot = None
 current_teleop = None
@@ -117,18 +118,36 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
     dying silently in the worker thread while the API has already claimed
     success. Only the teleoperation loop runs in the background thread.
     """
-    global teleoperation_active, teleoperation_thread, current_robot, current_teleop
+    global teleoperation_active, teleoperation_thread, current_robot, current_teleop, _session_id
 
     from . import record as _record, rollout as _rollout
+    from .hardware import describe_hardware_error, preflight_arms
+
+    _record.release_if_stuck()
+    if teleoperation_active:
+        handle_stop_teleoperation()
 
     with _state_lock:
         if teleoperation_active:
-            return {"success": False, "message": "Teleoperation is already active"}
+            return {
+                "success": False,
+                "message": "The last teleoperation did not stop. Click Reset hardware connection, then try again.",
+            }
         if _record.recording_active:
-            return {"success": False, "message": "Recording is currently active. Stop it first."}
+            return {
+                "success": False,
+                "message": "A recording is still running. Stop it, or click Reset hardware connection, then try again.",
+            }
         if _rollout.inference_active:
-            return {"success": False, "message": "Inference is currently active. Stop it first."}
+            return {"success": False, "message": "The robot is running a model. Stop it first."}
         teleoperation_active = True
+        _session_id += 1
+        mine = _session_id
+
+    problem = preflight_arms([(request.follower_port, "follower arm"), (request.leader_port, "leader arm")])
+    if problem:
+        teleoperation_active = False
+        return {"success": False, "message": problem}
 
     robot = None
     teleop_device = None
@@ -159,6 +178,8 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
         logger.info("Initializing robot and teleop device...")
         robot = SO101Follower(robot_config)
         teleop_device = SO101Leader(teleop_config)
+        hold_device(robot, "teleoperation")
+        hold_device(teleop_device, "teleoperation")
 
         # Connect each arm separately so the error names which one failed and
         # tells the user what to do, instead of a generic "failed to start".
@@ -166,19 +187,13 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
         try:
             robot.bus.connect()
         except Exception as e:
-            raise RuntimeError(
-                f"Could not connect to the follower arm on {request.follower_port}. "
-                "Make sure it's plugged in and powered on, then try again."
-            ) from e
+            raise RuntimeError(describe_hardware_error(e, "follower arm", request.follower_port)) from e
 
         logger.info("Connecting to leader arm...")
         try:
             teleop_device.bus.connect()
         except Exception as e:
-            raise RuntimeError(
-                f"Could not connect to the leader arm on {request.leader_port}. "
-                "Make sure it's plugged in and powered on, then try again."
-            ) from e
+            raise RuntimeError(describe_hardware_error(e, "leader arm", request.leader_port)) from e
 
         # Write calibration to motors' memory
         logger.info("Writing calibration to motors...")
@@ -207,7 +222,7 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 last_broadcast_time = 0
                 broadcast_interval = 0.05  # 20 FPS
 
-                while teleoperation_active:
+                while teleoperation_active and _session_id == mine:
                     action = teleop_device.get_action()
                     robot.send_action(action)
 
@@ -233,9 +248,10 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 _safe_disconnect(robot)
                 _safe_disconnect(teleop_device)
                 logger.info("Teleoperation stopped")
-                teleoperation_active = False
-                current_robot = None
-                current_teleop = None
+                if _session_id == mine:
+                    teleoperation_active = False
+                    current_robot = None
+                    current_teleop = None
 
         teleoperation_thread = threading.Thread(
             target=teleoperation_worker, name="teleoperation-worker", daemon=True
@@ -254,9 +270,10 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
         # device that did open, reset state, and surface the error.
         _safe_disconnect(robot)
         _safe_disconnect(teleop_device)
-        teleoperation_active = False
-        current_robot = None
-        current_teleop = None
+        if _session_id == mine:
+            teleoperation_active = False
+            current_robot = None
+            current_teleop = None
         logger.error(f"Failed to start teleoperation: {e}")
         # str(e) is already a user-facing message for the connection failures
         # raised above; the toast title supplies the "error starting" context.
@@ -286,6 +303,22 @@ def handle_stop_teleoperation() -> dict[str, Any]:
     teleoperation_thread = None
 
     return {"success": True, "message": "Teleoperation stopped successfully"}
+
+
+def request_stop_for_reset() -> None:
+    global teleoperation_active
+    teleoperation_active = False
+
+
+def abandon_session() -> None:
+    """Forget a teleoperation worker that did not stop, so a new one can start."""
+    global teleoperation_active, teleoperation_thread, current_robot, current_teleop, _session_id
+    with _state_lock:
+        _session_id += 1
+        teleoperation_active = False
+        teleoperation_thread = None
+        current_robot = None
+        current_teleop = None
 
 
 def handle_teleoperation_status() -> dict[str, Any]:

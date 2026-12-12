@@ -297,7 +297,8 @@ const Recording = () => {
 
       const data = await response.json();
 
-      if (response.ok) {
+      const backendAgreedToStart = response.ok && data.success !== false;
+      if (backendAgreedToStart) {
         setRecordingSessionStarted(true);
         toast({
           title: "Recording Started",

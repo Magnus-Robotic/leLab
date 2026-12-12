@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+
+class _PortHandler:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def clearPort(self) -> None:  # noqa: N802 - mirrors LeRobot port handler API
+        pass
+
+    def closePort(self) -> None:  # noqa: N802 - mirrors LeRobot port handler API
+        self.closed = True
+
+
+class _Arm:
+    def __init__(self, port: str) -> None:
+        self.bus = type("Bus", (), {"port": port, "port_handler": _PortHandler()})()
+        self.cameras: dict = {}
+
+    def disconnect(self) -> None:
+        raise RuntimeError("Failed to write 'Torque_Enable' on id_=6")
+
+
+class _Bus:
+    def __init__(self, answering: set[int]) -> None:
+        self.answering = answering
+        self.port_handler = _PortHandler()
+
+    def connect(self, handshake: bool = True) -> None:
+        pass
+
+    def ping(self, motor: int, num_retry: int = 0) -> int | None:
+        return 777 if motor in self.answering else None
+
+
+@pytest.fixture(autouse=True)
+def _clean_state():
+    from lelab import record, teleoperate
+    from lelab.utils import devices
+
+    devices._held.clear()
+    yield
+    devices._held.clear()
+    record.recording_active = False
+    record._preparing_since = None
+    record.recording_events = None
+    record.recording_thread = None
+    teleoperate.teleoperation_active = False
+    teleoperate.teleoperation_thread = None
+
+
+def test_a_missing_gripper_is_named():
+    from lelab.hardware import missing_motor_message
+
+    text = missing_motor_message("follower arm", [6])
+    assert "gripper motor (ID 6) did not answer" in text
+    assert "follower arm" in text
+
+
+def test_no_motor_answering_points_at_power():
+    from lelab.hardware import missing_motor_message
+
+    assert "power supply" in missing_motor_message("leader arm", [1, 2, 3, 4, 5, 6])
+
+
+def test_lerobots_missing_motor_error_becomes_plain_words():
+    from lelab.hardware import describe_hardware_error
+
+    exc = RuntimeError("Missing motor IDs:\n  - 6 (expected model: 777)\n\nFull expected motor list")
+    text = describe_hardware_error(exc, "follower arm", "COM5")
+    assert text.startswith("The follower arm's gripper motor (ID 6) did not answer.")
+    assert "Missing motor IDs" in text
+
+
+def test_a_busy_port_says_so_and_names_the_port():
+    from lelab.hardware import describe_hardware_error
+
+    cause = PermissionError(13, "Access is denied.")
+    exc = ConnectionError("Could not connect on port 'COM5'.")
+    exc.__cause__ = cause
+    assert "COM5 (leader arm) is being used by another program" in describe_hardware_error(
+        exc, "leader arm", "COM5"
+    )
+
+
+def test_a_port_held_by_lelab_points_at_reset():
+    from lelab.hardware import port_busy_message
+    from lelab.utils.devices import hold_device
+
+    hold_device(_Arm("COM7"), "recording")
+    text = port_busy_message("COM7", "follower arm")
+    assert "Magnus Lab's recording" in text and "Reset hardware connection" in text
+
+
+def test_a_missing_port_says_plug_it_in():
+    from lelab.hardware import describe_hardware_error
+
+    exc = ConnectionError("Could not connect")
+    exc.__cause__ = FileNotFoundError(2, "The system cannot find the file specified.")
+    assert "was not found. Plug in the arm's USB cable" in describe_hardware_error(
+        exc, "follower arm", "COM9"
+    )
+
+
+@pytest.mark.real_hardware_check
+def test_check_arm_reports_the_motor_that_did_not_answer(monkeypatch):
+    from lelab import hardware
+
+    bus = _Bus(answering={1, 2, 3, 4, 5})
+    monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM5"])
+    monkeypatch.setattr(hardware, "_open_bus", lambda port: bus)
+    result = hardware.check_arm("COM5", "follower arm")
+    assert result["ok"] is False
+    assert result["missing"] == [6]
+    assert "gripper motor (ID 6)" in result["message"]
+    assert bus.port_handler.closed is True
+
+
+@pytest.mark.real_hardware_check
+def test_check_arm_passes_when_all_six_answer(monkeypatch):
+    from lelab import hardware
+
+    bus = _Bus(answering={1, 2, 3, 4, 5, 6})
+    monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM5"])
+    monkeypatch.setattr(hardware, "_open_bus", lambda port: bus)
+    assert hardware.check_arm("COM5", "follower arm")["ok"] is True
+    assert bus.port_handler.closed is True
+
+
+@pytest.mark.real_hardware_check
+def test_check_arm_never_opens_a_port_lelab_already_holds(monkeypatch):
+    from lelab import hardware
+    from lelab.utils.devices import hold_device
+
+    hold_device(_Arm("COM5"), "teleoperation")
+    monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM5"])
+    monkeypatch.setattr(hardware, "_open_bus", lambda port: pytest.fail("opened a held port"))
+    result = hardware.check_arm("COM5", "follower arm")
+    assert result["ok"] is False and result["busy"] is True
+
+
+@pytest.mark.real_hardware_check
+def test_check_arm_with_an_unplugged_port(monkeypatch):
+    from lelab import hardware
+
+    monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM3"])
+    monkeypatch.setattr(hardware, "_open_bus", lambda port: pytest.fail("opened a missing port"))
+    assert "was not found" in hardware.check_arm("COM5", "follower arm")["message"]
+
+
+def test_a_recording_stuck_in_preparing_times_out_and_frees_its_arms():
+    from lelab import record
+    from lelab.utils.devices import held_ports, hold_device
+
+    arm = _Arm("COM5")
+    hold_device(arm, "recording")
+    record.recording_active = True
+    record.current_phase = "preparing"
+    record._preparing_since = time.time() - record.PREPARING_LIMIT_S - 1
+    record.recording_events = {"stop_recording": False, "exit_early": False}
+
+    assert record.release_if_stuck() is True
+    assert record.recording_active is False
+    assert record.current_phase == "error"
+    assert record.last_recording_info["error"] == record.STUCK_MESSAGE
+    assert arm.bus.port_handler.closed is True
+    assert held_ports() == {}
+    assert record.recording_events["stop_recording"] is True
+
+
+def test_a_recording_that_is_still_within_its_time_is_left_alone():
+    from lelab import record
+
+    record.recording_active = True
+    record.current_phase = "preparing"
+    record._preparing_since = time.time()
+    assert record.release_if_stuck() is False
+    assert record.recording_active is True
+
+
+def test_a_running_recording_is_never_timed_out():
+    from lelab import record
+
+    record.recording_active = True
+    record.current_phase = "recording"
+    record._preparing_since = time.time() - 10_000
+    assert record.release_if_stuck() is False
+
+
+def test_status_polling_releases_a_stuck_recording():
+    from lelab import record
+
+    record.recording_active = True
+    record.current_phase = "preparing"
+    record._preparing_since = time.time() - record.PREPARING_LIMIT_S - 1
+    status = record.handle_recording_status()
+    assert status["recording_active"] is False
+    assert status["session_ended"] is True
+
+
+def test_reset_frees_a_stuck_teleoperation_and_its_ports():
+    from lelab import hardware, teleoperate
+    from lelab.utils.devices import held_ports, hold_device
+
+    follower, leader = _Arm("COM5"), _Arm("COM6")
+    hold_device(follower, "teleoperation")
+    hold_device(leader, "teleoperation")
+    teleoperate.teleoperation_active = True
+    stuck = threading.Event()
+    worker = threading.Thread(target=stuck.wait, args=(30,), daemon=True)
+    worker.start()
+    teleoperate.teleoperation_thread = worker
+    before = teleoperate._session_id
+    try:
+        old_wait = hardware.RESET_WAIT_S
+        hardware.RESET_WAIT_S = 0.1
+        result = hardware.handle_reset_hardware()
+    finally:
+        hardware.RESET_WAIT_S = old_wait
+        stuck.set()
+
+    assert result["success"] is True
+    assert result["stopped"] == ["teleoperation"]
+    assert result["freed_ports"] == ["COM5", "COM6"]
+    assert follower.bus.port_handler.closed and leader.bus.port_handler.closed
+    assert teleoperate.teleoperation_active is False
+    assert teleoperate._session_id == before + 1
+    assert held_ports() == {}
+
+
+def test_reset_with_nothing_running_says_so():
+    from lelab.hardware import handle_reset_hardware
+
+    result = handle_reset_hardware()
+    assert (
+        result["success"] is True and result["stopped"] == [] and "Nothing was holding" in result["message"]
+    )
+
+
+def test_stop_while_preparing_releases_a_hung_start(monkeypatch):
+    from lelab import record
+    from lelab.utils.devices import hold_device
+
+    arm = _Arm("COM5")
+    hold_device(arm, "recording")
+    hung = threading.Event()
+    worker = threading.Thread(target=hung.wait, args=(30,), daemon=True)
+    worker.start()
+    monkeypatch.setattr(record, "STOP_WHILE_PREPARING_WAIT_S", 0.1)
+    record.recording_thread = worker
+    record.recording_active = True
+    record.current_phase = "preparing"
+    record._preparing_since = time.time()
+    record.recording_events = {"stop_recording": False, "exit_early": False}
+    try:
+        assert record.handle_stop_recording()["success"] is True
+    finally:
+        hung.set()
+    assert record.recording_active is False
+    assert arm.bus.port_handler.closed is True
+    assert record.last_recording_info["error"] == "Stopped before recording began."
+
+
+def test_teleop_start_stops_with_the_check_message(monkeypatch):
+    from lelab import hardware, teleoperate
+
+    monkeypatch.setattr(
+        hardware, "preflight_arms", lambda arms: "The follower arm's gripper motor (ID 6) did not answer."
+    )
+    request = teleoperate.TeleoperateRequest(
+        leader_port="COM6", follower_port="COM5", leader_config="l", follower_config="f"
+    )
+    result = teleoperate.handle_start_teleoperation(request)
+    assert result == {"success": False, "message": "The follower arm's gripper motor (ID 6) did not answer."}
+    assert teleoperate.teleoperation_active is False
+
+
+def test_hardware_endpoints(client, monkeypatch):
+    from lelab import hardware
+
+    monkeypatch.setattr(hardware, "_torch_status", lambda: {"state": "pass", "message": "ok"})
+    monkeypatch.setattr(hardware, "_hf_status", lambda: {"state": "warn", "message": "not signed in"})
+    monkeypatch.setattr(hardware, "check_arm", lambda port, label: {"label": label, "port": port, "ok": True})
+    body = client.get("/hardware/check", params={"leader_port": "COM6", "follower_port": "COM5"}).json()
+    assert [a["label"] for a in body["arms"]] == ["follower arm", "leader arm"]
+    assert body["torch"]["state"] == "pass" and body["hf"]["state"] == "warn"
+    assert client.post("/hardware/reset").json()["success"] is True
