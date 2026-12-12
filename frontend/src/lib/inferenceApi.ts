@@ -1,6 +1,7 @@
 import { Fetcher, apiRequest } from "./apiClient";
 
 export interface StartInferenceRequest {
+  robot_name?: string;
   follower_port: string;
   follower_config: string;
   policy_ref: string;

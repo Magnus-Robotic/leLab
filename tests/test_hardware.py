@@ -57,15 +57,25 @@ def _clean_state():
 def test_a_missing_gripper_is_named():
     from lelab.hardware import missing_motor_message
 
-    text = missing_motor_message("follower arm", [6])
-    assert "gripper motor (ID 6) did not answer" in text
-    assert "follower arm" in text
+    assert missing_motor_message("follower arm", [6]) == (
+        "The follower arm is missing its gripper motor. Check the cable between the last two joints."
+    )
+
+
+def test_other_missing_joints_are_named_not_numbered():
+    from lelab.hardware import missing_motor_message
+
+    text = missing_motor_message("leader arm", [3, 4])
+    assert "elbow flex and wrist flex motors" in text
+    assert "3" not in text and "ID" not in text
 
 
 def test_no_motor_answering_points_at_power():
     from lelab.hardware import missing_motor_message
 
-    assert "power supply" in missing_motor_message("leader arm", [1, 2, 3, 4, 5, 6])
+    assert missing_motor_message("leader arm", [1, 2, 3, 4, 5, 6]) == (
+        "The leader arm is connected but not responding. Check that its power supply is plugged in and switched on."
+    )
 
 
 def test_lerobots_missing_motor_error_becomes_plain_words():
@@ -73,38 +83,85 @@ def test_lerobots_missing_motor_error_becomes_plain_words():
 
     exc = RuntimeError("Missing motor IDs:\n  - 6 (expected model: 777)\n\nFull expected motor list")
     text = describe_hardware_error(exc, "follower arm", "COM5")
-    assert text.startswith("The follower arm's gripper motor (ID 6) did not answer.")
-    assert "Missing motor IDs" in text
+    assert (
+        text == "The follower arm is missing its gripper motor. Check the cable between the last two joints."
+    )
 
 
-def test_a_busy_port_says_so_and_names_the_port():
+def test_a_busy_port_names_the_arm_not_the_port():
     from lelab.hardware import describe_hardware_error
 
     cause = PermissionError(13, "Access is denied.")
     exc = ConnectionError("Could not connect on port 'COM5'.")
     exc.__cause__ = cause
-    assert "COM5 (leader arm) is being used by another program" in describe_hardware_error(
-        exc, "leader arm", "COM5"
-    )
+    text = describe_hardware_error(exc, "leader arm", "COM5")
+    assert text == "Another program is using the leader arm. Close other robot programs, then try again."
 
 
-def test_a_port_held_by_lelab_points_at_reset():
-    from lelab.hardware import port_busy_message
+def test_an_arm_held_by_lelab_names_the_task():
+    from lelab.hardware import busy_message
     from lelab.utils.devices import hold_device
 
     hold_device(_Arm("COM7"), "recording")
-    text = port_busy_message("COM7", "follower arm")
-    assert "Magnus Lab's recording" in text and "Reset hardware connection" in text
+    text = busy_message("follower arm", "recording")
+    assert "(recording) is still using the follower arm" in text and "Reset hardware connection" in text
 
 
-def test_a_missing_port_says_plug_it_in():
+def test_an_unplugged_arm_says_check_its_cable(monkeypatch):
+    from lelab import hardware
+
+    monkeypatch.setattr(hardware, "usb_devices_in_error", lambda: [])
+    exc = ConnectionError("Could not connect on port 'COM9'")
+    exc.__cause__ = FileNotFoundError(2, "The system cannot find the file specified.")
+    assert hardware.describe_hardware_error(exc, "follower arm", "COM9") == (
+        "The follower arm is not connected. Check its USB cable at both ends."
+    )
+
+
+def test_a_usb_device_that_failed_to_start_blames_the_cable(monkeypatch):
+    from lelab import hardware
+
+    monkeypatch.setattr(
+        hardware, "usb_devices_in_error", lambda: ["Unknown USB Device (Device Descriptor Request Failed)"]
+    )
+    text = hardware.not_connected_message("follower arm")
+    assert text.startswith("A USB device failed to start. Try a different cable")
+    assert text != "The follower arm is not connected. Check its USB cable at both ends."
+
+
+def test_an_unknown_error_never_shows_a_port():
     from lelab.hardware import describe_hardware_error
 
-    exc = ConnectionError("Could not connect")
-    exc.__cause__ = FileNotFoundError(2, "The system cannot find the file specified.")
-    assert "was not found. Plug in the arm's USB cable" in describe_hardware_error(
-        exc, "follower arm", "COM9"
-    )
+    text = describe_hardware_error(RuntimeError("Timed out on COM12 and /dev/ttyUSB0"), "leader arm")
+    assert "COM" not in text and "/dev/" not in text
+    assert text.startswith("The leader arm could not be used")
+
+
+@pytest.mark.real_hardware_check
+def test_a_leftover_task_holding_the_arm_is_stopped(monkeypatch):
+    from lelab import hardware, teleoperate
+    from lelab.utils.devices import held_ports, hold_device
+
+    teleoperate.teleoperation_active = True
+    hold_device(_Arm("COM5"), "teleoperation")
+    monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM5"])
+    monkeypatch.setattr(hardware, "RESET_WAIT_S", 0.0)
+    message = hardware.preflight_arms([("COM5", "follower arm")])
+    assert message == "Another task is still using the follower arm. It has been stopped; try again."
+    assert held_ports() == {}
+    assert teleoperate.teleoperation_active is False
+
+
+@pytest.mark.real_hardware_check
+def test_a_port_left_open_by_a_finished_task_is_freed_quietly(monkeypatch):
+    from lelab import hardware
+    from lelab.utils.devices import held_ports, hold_device
+
+    hold_device(_Arm("COM5"), "teleoperation")
+    monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM5"])
+    monkeypatch.setattr(hardware, "_open_bus", lambda port: _Bus(answering={1, 2, 3, 4, 5, 6}))
+    assert hardware.check_arm("COM5", "follower arm")["ok"] is True
+    assert held_ports() == {}
 
 
 @pytest.mark.real_hardware_check
@@ -117,7 +174,7 @@ def test_check_arm_reports_the_motor_that_did_not_answer(monkeypatch):
     result = hardware.check_arm("COM5", "follower arm")
     assert result["ok"] is False
     assert result["missing"] == [6]
-    assert "gripper motor (ID 6)" in result["message"]
+    assert "missing its gripper motor" in result["message"]
     assert bus.port_handler.closed is True
 
 
@@ -134,9 +191,10 @@ def test_check_arm_passes_when_all_six_answer(monkeypatch):
 
 @pytest.mark.real_hardware_check
 def test_check_arm_never_opens_a_port_lelab_already_holds(monkeypatch):
-    from lelab import hardware
+    from lelab import hardware, teleoperate
     from lelab.utils.devices import hold_device
 
+    teleoperate.teleoperation_active = True
     hold_device(_Arm("COM5"), "teleoperation")
     monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM5"])
     monkeypatch.setattr(hardware, "_open_bus", lambda port: pytest.fail("opened a held port"))
@@ -150,7 +208,9 @@ def test_check_arm_with_an_unplugged_port(monkeypatch):
 
     monkeypatch.setattr(hardware, "_list_ports", lambda: ["COM3"])
     monkeypatch.setattr(hardware, "_open_bus", lambda port: pytest.fail("opened a missing port"))
-    assert "was not found" in hardware.check_arm("COM5", "follower arm")["message"]
+    monkeypatch.setattr(hardware, "usb_devices_in_error", lambda: [])
+    message = hardware.check_arm("COM5", "follower arm")["message"]
+    assert message == "The follower arm is not connected. Check its USB cable at both ends."
 
 
 def test_a_recording_stuck_in_preparing_times_out_and_frees_its_arms():
@@ -270,13 +330,20 @@ def test_teleop_start_stops_with_the_check_message(monkeypatch):
     from lelab import hardware, teleoperate
 
     monkeypatch.setattr(
-        hardware, "preflight_arms", lambda arms: "The follower arm's gripper motor (ID 6) did not answer."
+        hardware,
+        "preflight_arms",
+        lambda arms: (
+            "The follower arm is missing its gripper motor. Check the cable between the last two joints."
+        ),
     )
     request = teleoperate.TeleoperateRequest(
         leader_port="COM6", follower_port="COM5", leader_config="l", follower_config="f"
     )
     result = teleoperate.handle_start_teleoperation(request)
-    assert result == {"success": False, "message": "The follower arm's gripper motor (ID 6) did not answer."}
+    assert result == {
+        "success": False,
+        "message": "The follower arm is missing its gripper motor. Check the cable between the last two joints.",
+    }
     assert teleoperate.teleoperation_active is False
 
 

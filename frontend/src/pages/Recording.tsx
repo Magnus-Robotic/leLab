@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/alert-dialog";
 
 interface RecordingConfig {
+  robot_name?: string;
   leader_port: string;
   follower_port: string;
   leader_config: string;

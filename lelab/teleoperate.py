@@ -40,10 +40,11 @@ _state_lock = threading.Lock()
 
 
 class TeleoperateRequest(BaseModel):
-    leader_port: str
-    follower_port: str
+    leader_port: str = ""
+    follower_port: str = ""
     leader_config: str
     follower_config: str
+    robot_name: str | None = None
 
 
 def get_joint_positions_from_robot(robot) -> dict[str, float]:
@@ -126,6 +127,13 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
     _record.release_if_stuck()
     if teleoperation_active:
         handle_stop_teleoperation()
+    if request.robot_name:
+        from .arms import current_ports
+
+        today = current_ports(request.robot_name)
+        if today is not None:
+            request.leader_port = today["leader"]
+            request.follower_port = today["follower"]
 
     with _state_lock:
         if teleoperation_active:

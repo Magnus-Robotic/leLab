@@ -72,8 +72,9 @@ STUCK_MESSAGE = (
 
 
 class RecordingRequest(BaseModel):
-    leader_port: str
-    follower_port: str
+    leader_port: str = ""
+    follower_port: str = ""
+    robot_name: str | None = None
     leader_config: str
     follower_config: str
     dataset_repo_id: str
@@ -253,6 +254,13 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
     release_if_stuck()
     if _teleoperate.teleoperation_active:
         _teleoperate.handle_stop_teleoperation()
+    if request.robot_name:
+        from .arms import current_ports
+
+        today = current_ports(request.robot_name)
+        if today is not None:
+            request.leader_port = today["leader"]
+            request.follower_port = today["follower"]
 
     # Claim the active flag under the lock so two concurrent starts can't both
     # pass the precondition check.

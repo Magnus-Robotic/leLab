@@ -127,14 +127,22 @@ def test_cleanup_device_force_releases_and_clears_when_disconnect_fails() -> Non
     assert mgr.device is None  # handle cleared so a new calibration can start
 
 
-def test_a_missing_motor_says_what_to_check_and_keeps_the_details() -> None:
-    from lelab.calibrate import MOTOR_CHECK_HINT, explain_calibration_error
+def test_a_missing_motor_names_the_arm_and_the_joint() -> None:
+    from lelab.calibrate import explain_calibration_error
 
     raw = "FeetechMotorsBus motor check failed on port 'COM5':\n\nMissing motor IDs:\n  - 4 (expected model: 777)"
-    text = explain_calibration_error(RuntimeError(raw))
+    text = explain_calibration_error(RuntimeError(raw), "follower arm")
 
-    assert text.startswith(MOTOR_CHECK_HINT)
-    assert "Missing motor IDs" in text and "- 4" in text
+    assert text == "The follower arm's wrist flex motor is not responding. Check the cable going into it."
+
+
+def test_a_calibration_error_never_shows_a_port() -> None:
+    from lelab.calibrate import explain_calibration_error
+
+    text = explain_calibration_error(
+        ConnectionError("could not open port COM5: Access is denied."), "leader arm"
+    )
+    assert "COM" not in text and "leader arm" in text
 
 
 def test_other_calibration_errors_pass_through() -> None:
