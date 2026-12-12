@@ -145,30 +145,11 @@ export const RestartInstructions: React.FC<{ purpose: string }> = ({
   purpose,
 }) => (
   <>
-    <p>
-      Install complete. Restart{" "}
-      <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300">
-        lelab
-      </code>{" "}
-      to enable {purpose}:
-    </p>
+    <p>Install complete. Restart Magnus Lab to turn on {purpose}:</p>
     <ol className="list-decimal list-inside space-y-2 pl-1">
+      <li>Close this browser tab and the Magnus Lab window.</li>
       <li>
-        Press{" "}
-        <kbd className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-600 text-xs font-mono text-slate-200">
-          Ctrl+C
-        </kbd>{" "}
-        in the terminal running{" "}
-        <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300">
-          lelab
-        </code>
-        .
-      </li>
-      <li>
-        Run{" "}
-        <code className="px-1 py-0.5 rounded bg-slate-900 text-sky-300">
-          lelab
-        </code>{" "}
+        Double-click <span className="font-semibold">Start Magnus Lab</span>{" "}
         again.
       </li>
     </ol>

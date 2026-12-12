@@ -21,6 +21,24 @@ from huggingface_hub.errors import HfHubHTTPError, LocalTokenNotFoundError
 logger = logging.getLogger(__name__)
 
 LOGIN_COMMAND = "hf auth login"
+NO_KEY_MESSAGE = (
+    "Nothing was pasted. On the Hugging Face page, click Copy next to the new key, then come back."
+)
+REJECTED_KEY_MESSAGE = (
+    "Hugging Face did not accept that key. Click Open Hugging Face to make a new one, then copy it again."
+)
+READ_ONLY_KEY_MESSAGE = (
+    "That key can only read, so uploads and training would fail. Click Open Hugging Face and make a new one: "
+    "the page picks Write for you."
+)
+OFFLINE_MESSAGE = "Could not reach Hugging Face. Check that this computer is online, then try again."
+
+
+def _token_role(info: dict) -> str | None:
+    access = (info.get("auth") or {}).get("accessToken") or {}
+    role = access.get("role")
+    return str(role) if role else None
+
 
 # /whoami-v2 is heavily rate-limited (security). Share one HfApi across the
 # app so its in-process whoami cache (cache=True) actually hits — otherwise
@@ -99,11 +117,15 @@ def handle_hf_login(token: str) -> dict:
     """
     token = (token or "").strip()
     if not token:
-        raise ValueError("Token must not be empty")
+        raise ValueError(NO_KEY_MESSAGE)
     try:
         info = whoami(token=token)
     except HfHubHTTPError as exc:
-        raise ValueError(f"Invalid token: {exc}") from exc
+        raise ValueError(REJECTED_KEY_MESSAGE) from exc
+    except OSError as exc:
+        raise ValueError(OFFLINE_MESSAGE) from exc
+    if _token_role(info) == "read":
+        raise ValueError(READ_ONLY_KEY_MESSAGE)
     hf_login(token=token, add_to_git_credential=False)
     # The cached whoami was keyed by the previous token (if any); drop it so
     # the next caller validates against the new one.

@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
 import type { RobotRecord } from "@/hooks/useRobots";
+import { useHfAuth } from "@/contexts/HfAuthContext";
+import HfAuthDialog from "./HfAuthDialog";
 
 type RowState = "pass" | "warn" | "fail" | "info";
 
@@ -13,6 +15,7 @@ interface Row {
   state: RowState;
   message: string;
   note?: string;
+  action?: "connect_hf";
 }
 
 interface ArmResult {
@@ -25,7 +28,7 @@ interface ArmResult {
 
 interface CheckResponse {
   torch: { state: RowState; message: string; torch_version?: string | null };
-  hf: { state: RowState; message: string };
+  hf: { state: RowState; message: string; action?: "connect_hf" };
   arms: ArmResult[];
   sessions: Record<string, boolean>;
 }
@@ -95,7 +98,13 @@ function rowsFrom(data: CheckResponse): Row[] {
     message: data.torch.message,
     note: data.torch.torch_version ? `PyTorch ${data.torch.torch_version}` : undefined,
   });
-  rows.push({ key: "hf", name: "Hugging Face", state: data.hf.state, message: data.hf.message });
+  rows.push({
+    key: "hf",
+    name: "Hugging Face",
+    state: data.hf.state,
+    message: data.hf.message,
+    action: data.hf.action,
+  });
   return rows;
 }
 
@@ -106,6 +115,8 @@ const HardwareCheck: React.FC<{ robot: RobotRecord | null }> = ({ robot }) => {
   const [checking, setChecking] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const { auth } = useHfAuth();
 
   const leaderPort = robot?.leader_port ?? "";
   const followerPort = robot?.follower_port ?? "";
@@ -131,8 +142,9 @@ const HardwareCheck: React.FC<{ robot: RobotRecord | null }> = ({ robot }) => {
   }, [baseUrl, fetchWithHeaders, robot, leaderPort, followerPort]);
 
   useEffect(() => {
+    if (auth.status === "loading") return;
     void runCheck();
-  }, [runCheck]);
+  }, [runCheck, auth.status]);
 
   const resetHardware = async () => {
     setResetting(true);
@@ -205,10 +217,20 @@ const HardwareCheck: React.FC<{ robot: RobotRecord | null }> = ({ robot }) => {
               <span className="font-medium text-white">{row.name}</span>
               {row.note && <span className="text-gray-500"> · {row.note}</span>}
               <p className="text-gray-300 break-words">{row.message}</p>
+              {row.action === "connect_hf" && (
+                <Button
+                  size="sm"
+                  onClick={() => setConnectOpen(true)}
+                  className="mt-1 bg-amber-600 hover:bg-amber-700 text-white"
+                >
+                  Connect Hugging Face
+                </Button>
+              )}
             </div>
           </li>
         ))}
       </ul>
+      <HfAuthDialog open={connectOpen} onOpenChange={setConnectOpen} />
     </section>
   );
 };

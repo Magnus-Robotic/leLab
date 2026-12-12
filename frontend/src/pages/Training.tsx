@@ -336,7 +336,7 @@ const ConfigurationMode: React.FC = () => {
     : localBlocked
     ? "Another local training is already running"
     : targetRequiresAuth && !authenticated
-    ? "Log in to Hugging Face to use cloud compute"
+    ? "Connect Hugging Face to use cloud compute"
     : targetMissingFlavor
     ? "Select a hardware flavor"
     : undefined;

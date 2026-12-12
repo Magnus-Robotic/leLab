@@ -158,7 +158,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                       </p>
                     ) : auth.status === "unauthenticated" ? (
                       <p className="text-xs text-amber-400/80">
-                        Log in to Hugging Face to set the repository owner.
+                        Saved on this computer. Connect Hugging Face (top right) to upload it later.
                       </p>
                     ) : null)}
                 </div>

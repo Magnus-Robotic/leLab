@@ -12,7 +12,7 @@ import { useApi } from "./ApiContext";
 export type HfAuthState =
   | { status: "loading" }
   | { status: "authenticated"; username: string; orgs: string[] }
-  | { status: "unauthenticated"; loginCommand: string };
+  | { status: "unauthenticated" };
 
 interface HfAuthValue {
   auth: HfAuthState;
@@ -39,19 +39,11 @@ export const HfAuthProvider: React.FC<{ children: ReactNode }> = ({
           orgs: data.orgs ?? [],
         });
       } else {
-        setAuth({
-          status: "unauthenticated",
-          loginCommand: data.login_command ?? "hf auth login",
-        });
+        setAuth({ status: "unauthenticated" });
       }
     } catch (err) {
       console.warn("HF auth status fetch failed:", err);
-      // Drop to a terminal state so consumers waiting on `status !== "loading"`
-      // don't hang forever when the backend is unreachable.
-      setAuth({
-        status: "unauthenticated",
-        loginCommand: "hf auth login",
-      });
+      setAuth({ status: "unauthenticated" });
     }
   }, [baseUrl, fetchWithHeaders]);
 

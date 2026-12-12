@@ -516,16 +516,16 @@ const Upload = () => {
                         sharing and collaboration
                       </li>
                       <li>
-                        • You need to be logged in to HuggingFace CLI on the
-                        server
+                        • Connect Hugging Face first (top right of the home
+                        page). It takes about a minute, once per computer.
                       </li>
                       <li>
                         • Uploaded datasets can be used for training models and
                         sharing with the community
                       </li>
                       <li>
-                        • You can always upload manually later using the
-                        HuggingFace CLI
+                        • You can skip this and upload later from the home
+                        page
                       </li>
                     </ul>
                   </div>
