@@ -289,6 +289,41 @@ def _torch_status() -> dict[str, Any]:
     }
 
 
+USB_SUSPEND_QUERY = (
+    "powercfg",
+    "/query",
+    "SCHEME_CURRENT",
+    "2a737441-1930-4402-8d77-b2bebba308a3",
+    "48e6b7a6-50f5-4782-a5d4-53bb8f07e226",
+)
+USB_POWER_SAVING_MESSAGE = (
+    "Windows may switch off the arms' USB ports to save power, which makes an arm stop answering. "
+    "Close Magnus Lab, run Start Magnus Lab again, and click Yes when Windows asks for permission."
+)
+
+
+def _usb_power_status() -> dict[str, Any] | None:
+    """USB selective suspend on this power plan; only Windows has it."""
+    if platform.system() != "Windows":
+        return None
+    try:
+        out = subprocess.run(
+            list(USB_SUSPEND_QUERY),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except Exception:
+        return None
+    ac_dc = [int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{8})", out)][-2:]
+    if len(ac_dc) < 2:
+        return None
+    if any(ac_dc):
+        return {"state": "warn", "message": USB_POWER_SAVING_MESSAGE}
+    return {"state": "pass", "message": "Windows keeps the arms' USB ports switched on."}
+
+
 def _hf_status() -> dict[str, Any]:
     from .utils.hf_auth import handle_hf_auth_status
 
@@ -335,6 +370,7 @@ def handle_hardware_check(
         "torch": _torch_status(),
         "hf": _hf_status(),
         "arms": arms,
+        "usb_power": _usb_power_status(),
         "sessions": sessions,
     }
 
