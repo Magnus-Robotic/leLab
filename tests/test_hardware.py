@@ -357,3 +357,34 @@ def test_hardware_endpoints(client, monkeypatch):
     assert [a["label"] for a in body["arms"]] == ["follower arm", "leader arm"]
     assert body["torch"]["state"] == "pass" and body["hf"]["state"] == "warn"
     assert client.post("/hardware/reset").json()["success"] is True
+
+
+_POWERCFG = """    Power Setting GUID: 48e6b7a6-50f5-4782-a5d4-53bb8f07e226  (USB selective suspend setting)
+      Possible Setting Index: 000
+      Possible Setting Index: 001
+    Current AC Power Setting Index: 0x{ac:08x}
+    Current DC Power Setting Index: 0x{dc:08x}
+"""
+
+
+@pytest.mark.parametrize(("ac", "dc", "state"), [(1, 1, "warn"), (0, 1, "warn"), (0, 0, "pass")])
+def test_windows_usb_power_saving_is_reported(monkeypatch, ac, dc, state):
+    from types import SimpleNamespace
+
+    from lelab import hardware
+
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        hardware.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=_POWERCFG.format(ac=ac, dc=dc))
+    )
+    status = hardware._usb_power_status()
+    assert status["state"] == state
+    if state == "warn":
+        assert "click Yes" in status["message"]
+
+
+def test_usb_power_is_not_a_row_off_windows(monkeypatch):
+    from lelab import hardware
+
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
+    assert hardware._usb_power_status() is None

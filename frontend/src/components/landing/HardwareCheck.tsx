@@ -28,6 +28,7 @@ interface ArmResult {
 interface CheckResponse {
   torch: { state: RowState; message: string; torch_version?: string | null };
   hf: { state: RowState; message: string; action?: "connect_hf" };
+  usb_power?: { state: RowState; message: string } | null;
   arms: ArmResult[];
   sessions: Record<string, boolean>;
 }
@@ -89,6 +90,9 @@ function rowsFrom(data: CheckResponse): Row[] {
     state: arm.ok ? "pass" : "fail",
     message: arm.message,
   }));
+  if (data.usb_power) {
+    rows.push({ key: "usb_power", name: "USB power", state: data.usb_power.state, message: data.usb_power.message });
+  }
   rows.push({
     key: "torch",
     name: "Training",
