@@ -475,12 +475,24 @@ def release_if_stuck(now: float | None = None) -> bool:
     return abandon_session(STUCK_MESSAGE)
 
 
+def _release_leftovers(owner: str) -> dict[str, Any]:
+    """Stop is always safe to press: with nothing running it still frees anything left holding the arms."""
+    from . import teleoperate
+    from .utils.devices import release_held_devices
+
+    worker = recording_thread if owner == "recording" else teleoperate.teleoperation_thread
+    if worker is not None and worker.is_alive():
+        return {"success": True, "message": "Already stopping."}
+    freed = release_held_devices(logger, owner=owner)
+    return {"success": True, "message": "Stopped. The arms are free." if freed else "Nothing to stop."}
+
+
 def handle_stop_recording() -> dict[str, Any]:
     """Handle stop recording request - replaces ESC key"""
     global current_phase, phase_start_time
 
     if not recording_active or recording_events is None:
-        return {"success": False, "message": "No recording session is active"}
+        return _release_leftovers("recording")
 
     was_preparing = current_phase == "preparing"
     recording_events["stop_recording"] = True

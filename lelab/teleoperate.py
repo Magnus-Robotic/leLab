@@ -298,7 +298,9 @@ def handle_stop_teleoperation() -> dict[str, Any]:
     global teleoperation_active, teleoperation_thread
 
     if not teleoperation_active:
-        return {"success": False, "message": "No teleoperation session is active"}
+        from .record import _release_leftovers
+
+        return _release_leftovers("teleoperation")
 
     logger.info("Stop teleoperation triggered from web interface")
     teleoperation_active = False

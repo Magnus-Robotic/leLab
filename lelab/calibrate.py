@@ -20,9 +20,11 @@ but adapted for the web interface with step-by-step guidance.
 """
 
 import logging
+import os
 import threading
 import time
 import traceback
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -38,7 +40,7 @@ from lerobot.teleoperators import (
 )
 from lerobot.utils.utils import init_logging
 
-from .utils.devices import hold_device, safe_disconnect_device
+from .utils.devices import hold_device, release_held_devices, safe_disconnect_device
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,22 @@ _MIN_CALIBRATION_RANGE = 100
 # way round, so its range is the whole encoder and nobody has to rotate it.
 FULL_TURN_MOTORS = ("wrist_roll",)
 _FULL_TURN_RANGE = (0, 4095)
+
+FAILED_READS_BEFORE_RECONNECT = 5
+RECONNECT_WAIT_S = 90.0
+RECONNECT_POLL_S = 1.0
+NO_ROBOT_MESSAGE = "Open Calibration from a robot on the home page, so the result is saved to that robot."
+DELETED_ROBOT_MESSAGE = (
+    "This robot was deleted. Go back to the home page, pick the robot again and calibrate."
+)
+
+
+class CalibrationNotSavedError(Exception):
+    """A calibration that can't be recorded against its robot has not succeeded."""
+
+
+class ArmDidNotComeBackError(Exception):
+    """The arm's USB connection dropped and stayed gone for the whole reconnect window."""
 
 
 def _is_valid_position(pos: float) -> bool:
@@ -93,6 +111,7 @@ class CalibrationStatus:
     total_steps: int = 1  # Total number of calibration steps
     current_positions: dict[str, float] = None
     recorded_ranges: dict[str, dict[str, float]] = None  # {motor: {min: val, max: val, current: val}}
+    reconnecting: bool = False
 
 
 @dataclass
@@ -107,6 +126,10 @@ class CalibrationRequest:
 
 def _arm_label(device_type: str | None) -> str:
     return "follower arm" if device_type == "robot" else "leader arm"
+
+
+def _role(device_type: str | None) -> str:
+    return "follower" if device_type == "robot" else "leader"
 
 
 def explain_calibration_error(exc: BaseException, label: str = "arm") -> str:
@@ -143,6 +166,66 @@ class CalibrationManager:
         with self._status_lock:
             return self.status
 
+    def _label(self) -> str:
+        request = self._current_request
+        return _arm_label(request.device_type if request else None)
+
+    def _todays_port(self) -> str:
+        request = self._current_request
+        if request is None:
+            return ""
+        if request.robot_name:
+            from .arms import current_ports
+
+            today = current_ports(request.robot_name)
+            if today is not None:
+                return today[_role(request.device_type)]
+        return request.port
+
+    def _reopen(self, port: str) -> None:
+        bus = self.device.bus
+        handler = bus.port_handler
+        with suppress(Exception):
+            handler.closePort()
+        handler.setPortName(port)
+        bus.port = port
+        bus.connect(handshake=False)
+        bus.sync_read("Present_Position", normalize=False)
+        with suppress(Exception):
+            bus.disable_torque()
+
+    def _reconnect(self) -> bool:
+        """Wait for the arm's USB connection to come back, on whatever port Windows gives it."""
+        label = self._label()
+        logger.warning("The %s stopped answering; waiting for it to come back", label)
+        self._update_status(
+            reconnecting=True,
+            message=f"The {label} disconnected. Check its USB cable; calibration carries on when it is back.",
+        )
+        deadline = time.time() + RECONNECT_WAIT_S
+        while time.time() < deadline and not self.stop_calibration:
+            port = self._todays_port()
+            if port:
+                try:
+                    self._reopen(port)
+                except Exception as exc:
+                    logger.debug("Reconnect to %s failed: %s", label, exc)
+                else:
+                    logger.info("The %s is back; carrying on", label)
+                    self._update_status(reconnecting=False, message=f"The {label} is back. Carry on.")
+                    return True
+            time.sleep(RECONNECT_POLL_S)
+        self._update_status(reconnecting=False)
+        return False
+
+    def _retry_after_reconnect(self, step):
+        try:
+            return step()
+        except Exception as first:
+            if self.stop_calibration or not self._reconnect():
+                raise first
+            return step()
+
     def _publish_ranges(self, current: dict[str, int]) -> None:
         ranges = {
             motor: {
@@ -169,12 +252,18 @@ class CalibrationManager:
             if self.status.calibration_active:
                 return {"success": False, "message": "Calibration already active"}
             label = _arm_label(request.device_type)
-            if request.robot_name:
-                from .arms import current_ports
+            from .utils.config import get_robot_record, is_valid_robot_name
 
-                today = current_ports(request.robot_name)
-                if today is not None:
-                    request.port = today["follower" if request.device_type == "robot" else "leader"]
+            if not request.robot_name or not is_valid_robot_name(request.robot_name):
+                return {"success": False, "message": NO_ROBOT_MESSAGE}
+            if get_robot_record(request.robot_name) is None:
+                return {"success": False, "message": DELETED_ROBOT_MESSAGE}
+            request.config_file = request.robot_name
+            from .arms import current_ports
+
+            today = current_ports(request.robot_name)
+            if today is not None:
+                request.port = today[_role(request.device_type)]
             from . import hardware
 
             problem = hardware.preflight_arms([(request.port, label)])
@@ -196,6 +285,7 @@ class CalibrationManager:
                 step=0,
                 current_positions=None,
                 recorded_ranges=None,
+                reconnecting=False,
             )
             self._current_request = request
 
@@ -242,7 +332,8 @@ class CalibrationManager:
         """Stop calibration process"""
         try:
             if not self.status.calibration_active:
-                return {"success": False, "message": "No calibration active"}
+                freed = release_held_devices(logger, owner="calibration")
+                return {"success": True, "message": "Nothing to stop." if not freed else "Stopped."}
 
             logger.info("Stopping calibration process...")
             self.stop_calibration = True
@@ -306,7 +397,7 @@ class CalibrationManager:
                 return
 
             # Start Step 1: Homing
-            self._step_homing()
+            self._retry_after_reconnect(self._step_homing)
 
             if self.stop_calibration:
                 logger.info("Calibration stopped after homing step")
@@ -324,11 +415,11 @@ class CalibrationManager:
             # Complete calibration
             self._complete_calibration()
 
-            logger.info("Calibration completed successfully")
-            self._cleanup_and_finish("Calibration completed successfully", status="completed")
+            logger.info("Calibration completed and saved to the robot")
+            self._cleanup_and_finish(f"Saved. The {self._label()} is calibrated.", status="completed")
 
-        except CalibrationDiscontinuityError as e:
-            logger.error(f"Calibration discontinuity: {e}")
+        except (CalibrationDiscontinuityError, CalibrationNotSavedError, ArmDidNotComeBackError) as e:
+            logger.error(f"Calibration did not finish: {e}")
             self._update_status(error=str(e))
             self._cleanup_and_finish(str(e), status="error")
         except Exception as e:
@@ -411,6 +502,7 @@ class CalibrationManager:
 
         self._recording_active = True
         prev_positions: dict[str, int] = dict(self._start_positions)
+        failed_reads = 0
 
         # Record positions until user completes step
         while not self._step_complete.is_set() and not self.stop_calibration:
@@ -428,6 +520,7 @@ class CalibrationManager:
                         else:
                             raise read_error  # Re-raise if not port contention or final attempt
 
+                failed_reads = 0
                 if positions:
                     # Validate the readings - filter out invalid/zero values
                     valid_positions = {}
@@ -461,11 +554,19 @@ class CalibrationManager:
             except CalibrationDiscontinuityError:
                 raise
             except Exception as e:
-                if "Port is in use" in str(e):
-                    logger.debug(f"Port busy during position read: {e}")
-                else:
-                    logger.warning(f"Error reading positions during recording: {e}")
-                # Increase sleep time on error to reduce port contention
+                failed_reads += 1
+                logger.warning(f"Error reading positions during recording ({failed_reads}): {e}")
+                if failed_reads >= FAILED_READS_BEFORE_RECONNECT and not self.stop_calibration:
+                    if not self._reconnect():
+                        if self.stop_calibration:
+                            break
+                        raise ArmDidNotComeBackError(
+                            f"The {self._label()} disconnected and did not come back. Check its USB cable at both "
+                            "ends, then start calibration again."
+                        ) from e
+                    failed_reads = 0
+                    prev_positions = {}
+                    continue
                 time.sleep(0.2)
 
         if self.stop_calibration:
@@ -535,27 +636,54 @@ class CalibrationManager:
                 f"range_max={self._maxes[motor]}"
             )
 
-        # Write and save calibration
         self.device.calibration = calibration
-        self.device.bus.write_calibration(calibration)
+        self._retry_after_reconnect(lambda: self.device.bus.write_calibration(calibration))
         self.device._save_calibration()
-
         logger.info(f"Calibration saved to {self.device.calibration_fpath}")
+        self._record_on_robot()
 
-        # Robot-record write-back: if this calibration was launched from a tile,
-        # update the robot's port + config field for the side that was just calibrated.
+    def _record_on_robot(self) -> None:
+        """Success means the robot record names this calibration and the file is on disk, read back."""
+        from .utils.config import (
+            FOLLOWER_CONFIG_PATH,
+            LEADER_CONFIG_PATH,
+            get_robot_record,
+            save_robot_record,
+        )
+
         request = self._current_request
-        if request is not None and request.robot_name:
-            from .utils.config import save_robot_record
-
-            if request.device_type == "teleop":
-                patch = {"leader_port": request.port, "leader_config": f"{request.config_file}.json"}
-            else:
-                patch = {"follower_port": request.port, "follower_config": f"{request.config_file}.json"}
-            try:
-                save_robot_record(request.robot_name, patch, allow_create=False)
-            except Exception as e:
-                logger.warning(f"Robot-record write-back failed for {request.robot_name}: {e}")
+        label = self._label()
+        if request is None or not request.robot_name:
+            raise CalibrationNotSavedError(NO_ROBOT_MESSAGE)
+        role = _role(request.device_type)
+        config_name = f"{request.robot_name}.json"
+        folder = FOLLOWER_CONFIG_PATH if role == "follower" else LEADER_CONFIG_PATH
+        patch = {f"{role}_config": config_name}
+        port = getattr(self.device.bus, "port", "") or request.port
+        if port:
+            patch[f"{role}_port"] = port
+        try:
+            saved = save_robot_record(request.robot_name, patch, allow_create=False)
+        except Exception as exc:
+            logger.error("Saving the %s calibration to robot %s failed: %s", label, request.robot_name, exc)
+            raise CalibrationNotSavedError(
+                f"The {label} was calibrated, but it could not be saved to this robot. Try again."
+            ) from exc
+        if not saved:
+            raise CalibrationNotSavedError(DELETED_ROBOT_MESSAGE)
+        record = get_robot_record(request.robot_name) or {}
+        on_disk = os.path.isfile(os.path.join(folder, config_name))
+        if record.get(f"{role}_config") != config_name or not on_disk:
+            logger.error(
+                "Calibration check failed for %s: record has %r, file on disk %s",
+                request.robot_name,
+                record.get(f"{role}_config"),
+                on_disk,
+            )
+            raise CalibrationNotSavedError(
+                f"The {label} was calibrated, but it could not be saved to this robot. Try again."
+            )
+        logger.info("Robot %s now has its %s calibration (%s)", request.robot_name, role, config_name)
 
     def _cleanup_and_finish(self, message: str, status: str = "completed"):
         """Clean up and finish calibration"""

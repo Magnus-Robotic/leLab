@@ -215,26 +215,260 @@ def test_turning_the_wrist_roll_past_the_end_is_not_an_error(monkeypatch) -> Non
     assert mgr._mins["elbow_flex"] == 900
 
 
-def test_a_wrist_roll_nobody_turned_is_saved_as_a_full_turn(monkeypatch) -> None:
-    from lelab import calibrate
+@pytest.fixture
+def bench(tmp_lerobot_home, monkeypatch):
+    from lelab.utils import config
 
-    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
-    frames = [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)]
-    mgr, _ = _manager_reading(frames)
-    mgr._update_status(status="recording")
-    mgr._step_range_recording()
+    robots = tmp_lerobot_home / "robots"
+    robots.mkdir()
+    monkeypatch.setattr(config, "ROBOTS_PATH", str(robots))
+    config.save_robot_record("bench", {}, allow_create=True)
+    return config
 
-    saved = {}
-    motors = {
+
+def _ready_to_save(mgr, device_type: str = "teleop", writes_file: bool = True) -> dict:
+    from pathlib import Path
+
+    from lelab.calibrate import CalibrationRequest
+    from lelab.utils import config
+
+    saved: dict = {}
+    folder = config.LEADER_CONFIG_PATH if device_type == "teleop" else config.FOLLOWER_CONFIG_PATH
+    mgr._current_request = CalibrationRequest(
+        device_type=device_type, port="COM5", config_file="bench", robot_name="bench"
+    )
+    mgr.device.bus.motors = {
         "elbow_flex": type("M", (), {"id": 3, "model": "sts3215"})(),
         "wrist_roll": type("M", (), {"id": 5, "model": "sts3215"})(),
     }
-    mgr.device.bus.motors = motors
     mgr.device.bus.write_calibration = lambda calibration: saved.update(calibration)
-    mgr.device._save_calibration = lambda: None
-    mgr.device.calibration_fpath = "x"
+    mgr.device._save_calibration = lambda: writes_file and Path(folder, "bench.json").write_text("{}")
+    mgr.device.calibration_fpath = Path(folder, "bench.json")
     mgr._homing_offsets = {"elbow_flex": 0, "wrist_roll": 0}
-    mgr._current_request = None
+    return saved
+
+
+def _recorded(monkeypatch, frames):
+    from lelab import calibrate
+
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    mgr, bus = _manager_reading(frames)
+    mgr._update_status(status="recording")
+    mgr._step_range_recording()
+    return mgr, bus
+
+
+def test_a_wrist_roll_nobody_turned_is_saved_as_a_full_turn(monkeypatch, bench) -> None:
+    mgr, _ = _recorded(monkeypatch, [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)])
+    saved = _ready_to_save(mgr)
     mgr._complete_calibration()
     assert (saved["wrist_roll"].range_min, saved["wrist_roll"].range_max) == (0, 4095)
     assert (saved["elbow_flex"].range_min, saved["elbow_flex"].range_max) == (900, 3000)
+
+
+def test_success_means_the_robot_record_has_the_calibration(monkeypatch, bench) -> None:
+    mgr, _ = _recorded(monkeypatch, [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)])
+    _ready_to_save(mgr, device_type="robot")
+    mgr._complete_calibration()
+    record = bench.get_robot_record("bench")
+    assert record["follower_config"] == "bench.json"
+    assert record["follower_port"] == "COM5"
+
+
+def test_a_robot_deleted_during_calibration_is_an_error_not_a_success(monkeypatch, bench) -> None:
+    from lelab.calibrate import DELETED_ROBOT_MESSAGE, CalibrationNotSavedError
+
+    mgr, _ = _recorded(monkeypatch, [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)])
+    _ready_to_save(mgr)
+    bench.delete_robot_record("bench")
+    with pytest.raises(CalibrationNotSavedError, match=DELETED_ROBOT_MESSAGE):
+        mgr._complete_calibration()
+
+
+def test_a_calibration_file_that_never_reached_disk_is_an_error(monkeypatch, bench) -> None:
+    from lelab.calibrate import CalibrationNotSavedError
+
+    mgr, _ = _recorded(monkeypatch, [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)])
+    _ready_to_save(mgr, writes_file=False)
+    with pytest.raises(CalibrationNotSavedError, match="could not be saved"):
+        mgr._complete_calibration()
+
+
+def test_a_failing_record_write_is_an_error(monkeypatch, bench) -> None:
+    from lelab.calibrate import CalibrationNotSavedError
+
+    mgr, _ = _recorded(monkeypatch, [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)])
+    _ready_to_save(mgr)
+
+    def broken(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(bench, "save_robot_record", broken)
+    with pytest.raises(CalibrationNotSavedError, match="could not be saved to this robot"):
+        mgr._complete_calibration()
+
+
+def test_calibration_without_a_robot_is_refused() -> None:
+    from lelab.calibrate import NO_ROBOT_MESSAGE, CalibrationManager, CalibrationRequest
+
+    result = CalibrationManager().start_calibration(
+        CalibrationRequest(device_type="teleop", port="COM5", config_file="old")
+    )
+    assert result == {"success": False, "message": NO_ROBOT_MESSAGE}
+
+
+def test_calibration_of_a_deleted_robot_is_refused(bench) -> None:
+    from lelab.calibrate import DELETED_ROBOT_MESSAGE, CalibrationManager, CalibrationRequest
+
+    result = CalibrationManager().start_calibration(
+        CalibrationRequest(device_type="teleop", port="COM5", config_file="gone", robot_name="gone")
+    )
+    assert result == {"success": False, "message": DELETED_ROBOT_MESSAGE}
+
+
+def test_the_calibration_file_is_named_after_the_robot(bench, monkeypatch) -> None:
+    from lelab import calibrate, hardware
+
+    started = {}
+    monkeypatch.setattr(hardware, "preflight_arms", lambda arms: None)
+    monkeypatch.setattr(
+        calibrate.CalibrationManager,
+        "_calibration_worker",
+        lambda self, request: started.update(file=request.config_file),
+    )
+    mgr = calibrate.CalibrationManager()
+    request = calibrate.CalibrationRequest(
+        device_type="robot", port="COM5", config_file="a-deleted-robot", robot_name="bench"
+    )
+    assert mgr.start_calibration(request)["success"] is True
+    mgr.calibration_thread.join(timeout=2)
+    assert started["file"] == "bench"
+
+
+class _DroppingBus:
+    """A USB adapter that drops mid-sweep and comes back on a new port, like Windows renumbering it."""
+
+    def __init__(self, sweep: list[int], drop_after: int) -> None:
+        self.sweep = sweep
+        self.drop_after = drop_after
+        self.reads = 0
+        self.port = "COM5"
+        self.alive = True
+        self.torque_off = 0
+        outer = self
+
+        class Handler:
+            def closePort(self) -> None:  # noqa: N802 - mirrors the SCServo port handler
+                outer.alive = False
+
+            def setPortName(self, name: str) -> None:  # noqa: N802 - mirrors the SCServo port handler
+                outer.port = name
+
+        self.port_handler = Handler()
+
+    def connect(self, handshake: bool = True) -> None:
+        if self.port != "COM9":
+            raise ConnectionError(f"Could not connect on port '{self.port}'")
+        self.alive = True
+
+    def disable_torque(self, motors=None) -> None:
+        self.torque_off += 1
+
+    def sync_read(self, data_name: str, normalize: bool = True) -> dict[str, int]:
+        self.reads += 1
+        if self.reads == self.drop_after:
+            self.alive = False
+        if not self.alive:
+            raise ConnectionError("Failed to sync read 'Present_Position': [TxRxResult] Port is not open")
+        position = self.sweep.pop(0) if self.sweep else 2048
+        if not self.sweep and self.on_done:
+            self.on_done()
+        return {"elbow_flex": position, "wrist_roll": 2048}
+
+    on_done = None
+
+
+def _robot_on_com9(bench, monkeypatch):
+    from dataclasses import dataclass
+
+    from lelab import arms
+
+    @dataclass
+    class Port:
+        device: str
+        vid: int = 0x1A86
+        pid: int = 0x55D3
+        serial_number: str = "LEAD"
+        location: str = "1-2"
+
+    bench.save_robot_record("bench", {"leader_serial": "LEAD", "leader_port": "COM5"}, allow_create=False)
+    monkeypatch.setattr(arms, "_comports", lambda: [Port("COM9")])
+
+
+def test_a_usb_dropout_mid_sweep_reconnects_and_keeps_the_range(monkeypatch, bench) -> None:
+    from types import SimpleNamespace
+
+    from lelab import calibrate
+
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    _robot_on_com9(bench, monkeypatch)
+    mgr = calibrate.CalibrationManager()
+    mgr._current_request = calibrate.CalibrationRequest(
+        device_type="teleop", port="COM5", config_file="bench", robot_name="bench"
+    )
+    bus = _DroppingBus(sweep=[2048, 1500, 900, 900, 1500, 2200, 3000], drop_after=4)
+    bus.on_done = mgr._step_complete.set
+    mgr.device = SimpleNamespace(bus=bus, is_connected=True)
+    mgr._update_status(status="recording")
+
+    mgr._step_range_recording()
+
+    assert (mgr._mins["elbow_flex"], mgr._maxes["elbow_flex"]) == (900, 3000)
+    assert bus.port == "COM9"
+    assert bus.torque_off >= 1
+    assert mgr.status.reconnecting is False
+
+
+def test_an_arm_that_never_comes_back_ends_with_a_plain_message(monkeypatch, bench) -> None:
+    from types import SimpleNamespace
+
+    from lelab import arms, calibrate
+
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    monkeypatch.setattr(calibrate, "RECONNECT_WAIT_S", 0.05)
+    monkeypatch.setattr(arms, "_comports", lambda: [])
+    mgr = calibrate.CalibrationManager()
+    mgr._current_request = calibrate.CalibrationRequest(
+        device_type="robot", port="COM5", config_file="bench", robot_name="bench"
+    )
+    bus = _DroppingBus(sweep=[2048, 1500, 900], drop_after=2)
+    mgr.device = SimpleNamespace(bus=bus, is_connected=True)
+    mgr._update_status(status="recording")
+
+    with pytest.raises(calibrate.ArmDidNotComeBackError) as raised:
+        mgr._step_range_recording()
+    assert str(raised.value).startswith("The follower arm disconnected and did not come back.")
+    assert "COM" not in str(raised.value)
+
+
+def test_stop_with_nothing_running_still_frees_the_port() -> None:
+    from lelab import calibrate
+    from lelab.utils.devices import held_ports, hold_device
+
+    class Handler:
+        closed = False
+
+        def closePort(self) -> None:  # noqa: N802 - mirrors the SCServo port handler
+            Handler.closed = True
+
+    hold_device(
+        type(
+            "Arm", (), {"bus": type("Bus", (), {"port": "COM5", "port_handler": Handler()})(), "cameras": {}}
+        )(),
+        "calibration",
+    )
+    result = calibrate.CalibrationManager().stop_calibration_process()
+    assert result["success"] is True
+    assert "COM5" not in held_ports()
+    assert Handler.closed is True
+    assert calibrate.CalibrationManager().stop_calibration_process()["success"] is True

@@ -57,6 +57,7 @@ interface CalibrationStatus {
     string,
     { min: number; max: number; current: number }
   > | null;
+  reconnecting?: boolean;
 }
 
 interface CalibrationRequest {
@@ -681,6 +682,16 @@ const Calibration = () => {
                   </div>
                 )}
 
+              {calibrationStatus.reconnecting && (
+                <Alert
+                  className="bg-amber-900/50 border-amber-600 text-amber-100"
+                  data-testid="calibration-reconnecting"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <AlertDescription>{calibrationStatus.message}</AlertDescription>
+                </Alert>
+              )}
+
               {calibrationStatus.status === "connecting" && (
                 <Alert className="bg-yellow-900/50 border-yellow-700 text-yellow-200">
                   <AlertCircle className="h-4 w-4" />
@@ -738,7 +749,7 @@ const Calibration = () => {
                 <Alert className="bg-green-900/50 border-green-700 text-green-200">
                   <CheckCircle className="h-4 w-4" />
                   <AlertDescription>
-                    Calibration completed successfully!
+                    {calibrationStatus.message || "Saved."}
                   </AlertDescription>
                 </Alert>
               )}
