@@ -395,16 +395,18 @@ const Recording = () => {
   }, [backendStatus, baseUrl, fetchWithHeaders, toast]);
 
   const handleStopRecording = useCallback(async () => {
-    if (!backendStatus?.available_controls.stop_recording) return;
+    const running = Boolean(backendStatus?.available_controls.stop_recording);
     try {
-      await fetchWithHeaders(`${baseUrl}/stop-recording`, {
+      const res = await fetchWithHeaders(`${baseUrl}/stop-recording`, {
         method: "POST",
       });
+      const data = await res.json().catch(() => ({}));
 
-      toast({
-        title: "Stopping recording",
-        description: "Finalizing dataset…",
-      });
+      toast(
+        running
+          ? { title: "Stopping recording", description: "Finalizing dataset…" }
+          : { title: "Stopped", description: data.message || "Nothing to stop." }
+      );
     } catch (error) {
       toast({
         title: "Error",
@@ -415,9 +417,12 @@ const Recording = () => {
   }, [backendStatus, baseUrl, fetchWithHeaders, toast]);
 
   const requestStopRecording = useCallback(() => {
-    if (!backendStatus?.available_controls.stop_recording) return;
+    if (!backendStatus?.available_controls.stop_recording) {
+      void handleStopRecording();
+      return;
+    }
     setShowStopConfirm(true);
-  }, [backendStatus]);
+  }, [backendStatus, handleStopRecording]);
 
   const confirmStopRecording = useCallback(async () => {
     setShowStopConfirm(false);
@@ -588,7 +593,6 @@ const Recording = () => {
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={requestStopRecording}
-                  disabled={!backendStatus.available_controls.stop_recording}
                   className="text-red-400 focus:bg-gray-800 focus:text-red-300"
                 >
                   <Square className="w-4 h-4 mr-2" />
