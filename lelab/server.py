@@ -82,6 +82,7 @@ from .teleoperate import (
 from .train import TrainingRequest
 from .update import handle_run_update, handle_update_check
 from .utils import config
+from .utils.colab_auth import begin_colab_login, finish_colab_login, get_colab_auth_status
 from .utils.config import (
     FOLLOWER_CONFIG_PATH,
     LEADER_CONFIG_PATH,
@@ -100,7 +101,6 @@ from .utils.config import (
     save_robot_record,
 )
 from .utils.hf_auth import cached_whoami, handle_hf_auth_status, handle_hf_login, shared_hf_api
-from .utils.colab_auth import begin_colab_login, finish_colab_login, get_colab_auth_status
 from .utils.system import (
     handle_get_cuda_status,
     handle_get_policy_extra,
@@ -308,6 +308,22 @@ def get_configs():
 def teleoperate_arm(request: TeleoperateRequest):
     """Start teleoperation of the robot arm"""
     return handle_start_teleoperation(request, manager)
+
+
+@app.get("/hardware/check")
+def hardware_check(leader_port: str | None = None, follower_port: str | None = None):
+    """Pass/fail for this computer: PyTorch and GPU, Hugging Face, both arms' ports and motors."""
+    from .hardware import handle_hardware_check
+
+    return handle_hardware_check(leader_port, follower_port)
+
+
+@app.post("/hardware/reset")
+def hardware_reset():
+    """Stop every hardware session and free the arms' ports, without restarting LeLab."""
+    from .hardware import handle_reset_hardware
+
+    return handle_reset_hardware()
 
 
 @app.post("/stop-teleoperation")

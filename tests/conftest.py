@@ -106,3 +106,13 @@ def mock_subprocess_popen(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     spy = MagicMock(name="subprocess.Popen", return_value=fake_proc)
     monkeypatch.setattr("lelab.jobs.subprocess.Popen", spy, raising=False)
     return spy
+
+
+@pytest.fixture(autouse=True)
+def _arms_pass_the_hardware_check(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake ports in unit tests would fail the real check; tests of the check opt out."""
+    if request.node.get_closest_marker("real_hardware_check"):
+        return
+    from lelab import hardware
+
+    monkeypatch.setattr(hardware, "preflight_arms", lambda arms: None)

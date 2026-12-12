@@ -9,14 +9,55 @@ close the underlying port/cameras as a last resort.
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import suppress
 from typing import Any
+
+_held: dict[int, tuple[Any, str]] = {}
+_held_lock = threading.Lock()
+
+
+def hold_device(device: Any, owner: str) -> None:
+    """Remember an open device so Reset hardware connection can free it."""
+    if device is None:
+        return
+    with _held_lock:
+        _held[id(device)] = (device, owner)
+
+
+def held_ports() -> dict[str, str]:
+    """Serial ports Magnus Lab itself holds right now, mapped to what holds them."""
+    with _held_lock:
+        devices = list(_held.values())
+    ports: dict[str, str] = {}
+    for device, owner in devices:
+        port = getattr(getattr(device, "bus", None), "port", None)
+        if port:
+            ports[str(port)] = owner
+    return ports
+
+
+def release_held_devices(logger: logging.Logger, owner: str | None = None) -> list[str]:
+    """Force-close every held device (or only `owner`'s); returns the ports freed."""
+    with _held_lock:
+        chosen = [(key, dev) for key, (dev, who) in _held.items() if owner is None or who == owner]
+        for key, _ in chosen:
+            _held.pop(key, None)
+    freed: list[str] = []
+    for _, device in chosen:
+        _force_close_device_resources(device, logger)
+        port = getattr(getattr(device, "bus", None), "port", None)
+        if port:
+            freed.append(str(port))
+    return freed
 
 
 def safe_disconnect_device(device: Any, logger: logging.Logger, context: str = "cleanup") -> None:
     """Disconnect a LeRobot device and force-release resources on failure."""
     if device is None:
         return
+    with _held_lock:
+        _held.pop(id(device), None)
 
     try:
         device.disconnect()

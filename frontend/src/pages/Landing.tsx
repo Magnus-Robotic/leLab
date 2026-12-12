@@ -9,6 +9,7 @@ import RobotConfigManager from "@/components/landing/RobotConfigManager";
 import RecordingModal from "@/components/landing/RecordingModal";
 import DatasetPicker from "@/components/landing/DatasetPicker";
 import JobsSection from "@/components/jobs/JobsSection";
+import HardwareCheck from "@/components/landing/HardwareCheck";
 
 import UsageInstructionsModal from "@/components/landing/UsageInstructionsModal";
 import { useHfAuth } from "@/contexts/HfAuthContext";
@@ -284,6 +285,7 @@ const Landing = () => {
       </div>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
+        {!ON_SPACE && <HardwareCheck robot={selectedRecord} />}
         <JobsSection />
       </main>
 

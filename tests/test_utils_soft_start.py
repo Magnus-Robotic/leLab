@@ -48,7 +48,7 @@ def test_far_apart_arms_move_in_small_steps_and_end_on_the_leader():
     first = follower.sent[0]["shoulder_pan.pos"]
     assert 90.0 - first < 5.0
     assert follower.sent[-1] == {"shoulder_pan.pos": -90.0, "gripper.pos": 50.0}
-    steps = [b["shoulder_pan.pos"] - a["shoulder_pan.pos"] for a, b in zip(follower.sent, follower.sent[1:])]
+    steps = [b["shoulder_pan.pos"] - a["shoulder_pan.pos"] for a, b in zip(follower.sent, follower.sent[1:], strict=False)]
     assert max(abs(s) for s in steps) < 5.0
 
 
