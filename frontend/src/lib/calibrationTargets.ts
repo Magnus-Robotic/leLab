@@ -1,38 +1,61 @@
-// Per-motor target range (max - min, in raw motor steps) by device_type.
-// Derived from observed SO-101 calibration files; values sit slightly below
-// the smallest observed good range so a real calibration clears the 98% bar.
-const SO101_LEADER_TARGETS: Record<string, number> = {
-  shoulder_pan: 2400,
-  shoulder_lift: 2300,
-  elbow_flex: 2150,
-  wrist_flex: 2250,
-  wrist_roll: 3700,
-  gripper: 1150,
+export const FULL_TURN_MOTORS = ["wrist_roll"];
+
+const SMALLEST_RANGE_ON_REAL_SO101_ARMS: Record<string, Record<string, number>> = {
+  teleop: {
+    shoulder_pan: 2455,
+    shoulder_lift: 2364,
+    elbow_flex: 2184,
+    wrist_flex: 2143,
+    gripper: 639,
+  },
+  robot: {
+    shoulder_pan: 2455,
+    shoulder_lift: 2364,
+    elbow_flex: 2184,
+    wrist_flex: 2143,
+    gripper: 1399,
+  },
 };
 
-const SO101_FOLLOWER_TARGETS: Record<string, number> = {
-  shoulder_pan: 2400,
-  shoulder_lift: 2300,
-  elbow_flex: 2150,
-  wrist_flex: 2250,
-  wrist_roll: 3700,
-  gripper: 1400,
+const GREEN_AT_SHARE_OF_REAL_RANGE = 0.85;
+
+export const JOINT_NAMES: Record<string, string> = {
+  shoulder_pan: "Shoulder pan",
+  shoulder_lift: "Shoulder lift",
+  elbow_flex: "Elbow flex",
+  wrist_flex: "Wrist flex",
+  wrist_roll: "Wrist roll",
+  gripper: "Gripper",
 };
 
-const TARGETS_BY_DEVICE_TYPE: Record<string, Record<string, number>> = {
-  teleop: SO101_LEADER_TARGETS,
-  robot: SO101_FOLLOWER_TARGETS,
-};
+export function jointName(motor: string): string {
+  return JOINT_NAMES[motor] ?? motor.replace(/_/g, " ");
+}
 
-const RANGE_TOLERANCE = 0.98;
+export function motorRangeTarget(
+  deviceType: string | null | undefined,
+  motor: string
+): number | null {
+  if (!deviceType) return null;
+  const real = SMALLEST_RANGE_ON_REAL_SO101_ARMS[deviceType]?.[motor];
+  return real ? Math.round(real * GREEN_AT_SHARE_OF_REAL_RANGE) : null;
+}
+
+export function motorRangeProgress(
+  deviceType: string | null | undefined,
+  motor: string,
+  rangeAchieved: number
+): number {
+  if (FULL_TURN_MOTORS.includes(motor)) return 1;
+  const target = motorRangeTarget(deviceType, motor);
+  if (!target) return 0;
+  return Math.max(0, Math.min(1, rangeAchieved / target));
+}
 
 export function isMotorRangeComplete(
   deviceType: string | null | undefined,
   motor: string,
   rangeAchieved: number
 ): boolean {
-  if (!deviceType) return false;
-  const target = TARGETS_BY_DEVICE_TYPE[deviceType]?.[motor];
-  if (!target) return false;
-  return rangeAchieved >= target * RANGE_TOLERANCE;
+  return motorRangeProgress(deviceType, motor, rangeAchieved) >= 1;
 }

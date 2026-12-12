@@ -57,6 +57,11 @@ _MAX_POSITION_JUMP = 2000
 # barely moved; the user is warned their range of motion looks insufficient.
 _MIN_CALIBRATION_RANGE = 100
 
+# LeRobot's own SO-101 calibration never records the wrist roll: it turns all the
+# way round, so its range is the whole encoder and nobody has to rotate it.
+FULL_TURN_MOTORS = ("wrist_roll",)
+_FULL_TURN_RANGE = (0, 4095)
+
 
 def _is_valid_position(pos: float) -> bool:
     """True when a raw Present_Position reading sits within the plausible encoder
@@ -134,52 +139,22 @@ class CalibrationManager:
         init_logging()
 
     def get_status(self) -> CalibrationStatus:
-        """Get current calibration status"""
+        """The recording loop publishes every reading; polling never touches the bus."""
         with self._status_lock:
-            # Update current positions if we're recording and device is connected
-            if self.status.status == "recording" and self.device and self.device.is_connected:
-                try:
-                    # Try reading positions with quick retry on port contention
-                    positions = None
-                    for attempt in range(2):  # Quick retry for status updates
-                        try:
-                            positions = self.device.bus.sync_read("Present_Position", normalize=False)
-                            break
-                        except Exception as read_error:
-                            if "Port is in use" in str(read_error) and attempt < 1:
-                                time.sleep(0.005)  # Very short delay
-                                continue
-                            else:
-                                raise read_error
-
-                    if positions:
-                        # Update recorded ranges
-                        if not self.status.recorded_ranges:
-                            self.status.recorded_ranges = {}
-
-                        for motor, pos in positions.items():
-                            # Filter out invalid readings (0, negative, or extreme values)
-                            if not _is_valid_position(pos):
-                                continue  # Skip invalid readings
-
-                            if motor not in self.status.recorded_ranges:
-                                self.status.recorded_ranges[motor] = {"min": pos, "max": pos, "current": pos}
-                            else:
-                                self.status.recorded_ranges[motor]["current"] = pos
-                                self.status.recorded_ranges[motor]["min"] = min(
-                                    self.status.recorded_ranges[motor]["min"], pos
-                                )
-                                self.status.recorded_ranges[motor]["max"] = max(
-                                    self.status.recorded_ranges[motor]["max"], pos
-                                )
-                except Exception as e:
-                    # Reduce log spam by using debug level for expected port contention
-                    if "Port is in use" in str(e):
-                        logger.debug(f"Port busy during position read: {e}")
-                    else:
-                        logger.warning(f"Failed to read positions: {e}")
-
             return self.status
+
+    def _publish_ranges(self, current: dict[str, int]) -> None:
+        ranges = {
+            motor: {
+                "min": self._mins[motor],
+                "max": self._maxes[motor],
+                "current": current.get(motor, self._mins[motor]),
+            }
+            for motor in self._mins
+        }
+        with self._status_lock:
+            if self.status.status == "recording":
+                self.status.recorded_ranges = ranges
 
     def _update_status(self, **kwargs):
         """Update calibration status thread-safely"""
@@ -427,7 +402,7 @@ class CalibrationManager:
         self._update_status(
             status="recording",
             step=1,
-            message="Move ALL joints through their FULL ranges of motion - from minimum to maximum positions. Ensure each joint moves significantly from its starting position.",
+            message="Move each joint from one end to the other until its bar turns green. The wrist roll turns all the way round, so it needs nothing.",
             recorded_ranges={
                 motor: {"min": pos, "max": pos, "current": pos}
                 for motor, pos in self._start_positions.items()
@@ -467,7 +442,8 @@ class CalibrationManager:
                     if valid_positions:
                         for motor, pos in valid_positions.items():
                             if (
-                                motor in prev_positions
+                                motor not in FULL_TURN_MOTORS
+                                and motor in prev_positions
                                 and abs(pos - prev_positions[motor]) > _MAX_POSITION_JUMP
                             ):
                                 raise CalibrationDiscontinuityError(
@@ -479,6 +455,7 @@ class CalibrationManager:
                             if motor in self._mins:
                                 self._mins[motor] = min(self._mins[motor], pos)
                                 self._maxes[motor] = max(self._maxes[motor], pos)
+                        self._publish_ranges(prev_positions)
 
                 time.sleep(0.05)  # 20Hz update rate
             except CalibrationDiscontinuityError:
@@ -503,7 +480,11 @@ class CalibrationManager:
             )
 
         # Validate ranges
-        same_min_max = [motor for motor in self._mins if self._mins[motor] == self._maxes[motor]]
+        same_min_max = [
+            motor
+            for motor in self._mins
+            if motor not in FULL_TURN_MOTORS and self._mins[motor] == self._maxes[motor]
+        ]
         if same_min_max:
             raise ValueError(f"Some motors have the same min and max values: {same_min_max}")
 
@@ -511,7 +492,7 @@ class CalibrationManager:
         insufficient_range = []
         for motor in self._mins:
             range_diff = self._maxes[motor] - self._mins[motor]
-            if range_diff < _MIN_CALIBRATION_RANGE:
+            if motor not in FULL_TURN_MOTORS and range_diff < _MIN_CALIBRATION_RANGE:
                 insufficient_range.append(f"{motor}: {range_diff}")
 
         if insufficient_range:
@@ -533,6 +514,10 @@ class CalibrationManager:
             logger.info(f"  {motor}: ID={m.id}, Model={m.model}")
 
         # Create calibration dict
+        for motor in FULL_TURN_MOTORS:
+            if motor in self._mins:
+                self._mins[motor], self._maxes[motor] = _FULL_TURN_RANGE
+
         calibration = {}
         for motor, m in self.device.bus.motors.items():
             calibration[motor] = MotorCalibration(

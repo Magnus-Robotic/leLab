@@ -149,3 +149,92 @@ def test_other_calibration_errors_pass_through() -> None:
     from lelab.calibrate import explain_calibration_error
 
     assert explain_calibration_error(ValueError("bad range")) == "bad range"
+
+
+class _SweepingBus:
+    """Joints that sweep a scripted path, one reading per sync_read, like a student moving the arm."""
+
+    def __init__(self, frames: list[dict[str, int]], on_last=None) -> None:
+        self.frames = frames
+        self.reads = 0
+        self.on_last = on_last
+
+    def sync_read(self, data_name: str, normalize: bool = True) -> dict[str, int]:
+        frame = self.frames[min(self.reads, len(self.frames) - 1)]
+        self.reads += 1
+        if self.reads >= len(self.frames) and self.on_last:
+            self.on_last()
+        return dict(frame)
+
+
+def _manager_reading(frames: list[dict[str, int]]):
+    from types import SimpleNamespace
+
+    from lelab.calibrate import CalibrationManager
+
+    mgr = CalibrationManager()
+    bus = _SweepingBus(frames, on_last=mgr._step_complete.set)
+    mgr.device = SimpleNamespace(bus=bus, is_connected=True)
+    return mgr, bus
+
+
+def test_the_screen_sees_every_reading_not_just_the_ones_it_polls(monkeypatch) -> None:
+    from lelab import calibrate
+
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    frames = [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 1500, 900, 1600, 2900, 3000, 2048)]
+    mgr, bus = _manager_reading(frames)
+    mgr._update_status(status="recording")
+    published: list[dict] = []
+    real_publish = mgr._publish_ranges
+
+    def spy(current):
+        real_publish(current)
+        published.append(dict(mgr.status.recorded_ranges))
+
+    monkeypatch.setattr(mgr, "_publish_ranges", spy)
+    mgr._step_range_recording()
+
+    final = published[-1]["elbow_flex"]
+    assert (final["min"], final["max"]) == (900, 3000)
+    reads_before = bus.reads
+    mgr.get_status()
+    assert bus.reads == reads_before
+
+
+def test_turning_the_wrist_roll_past_the_end_is_not_an_error(monkeypatch) -> None:
+    from lelab import calibrate
+
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    frames = [
+        {"elbow_flex": p, "wrist_roll": r} for p, r in ((2048, 3900), (900, 4050), (2000, 40), (3000, 200))
+    ]
+    mgr, _ = _manager_reading(frames)
+    mgr._update_status(status="recording")
+    mgr._step_range_recording()
+    assert mgr._mins["elbow_flex"] == 900
+
+
+def test_a_wrist_roll_nobody_turned_is_saved_as_a_full_turn(monkeypatch) -> None:
+    from lelab import calibrate
+
+    monkeypatch.setattr(calibrate.time, "sleep", lambda s: None)
+    frames = [{"elbow_flex": p, "wrist_roll": 2048} for p in (2048, 900, 2000, 3000)]
+    mgr, _ = _manager_reading(frames)
+    mgr._update_status(status="recording")
+    mgr._step_range_recording()
+
+    saved = {}
+    motors = {
+        "elbow_flex": type("M", (), {"id": 3, "model": "sts3215"})(),
+        "wrist_roll": type("M", (), {"id": 5, "model": "sts3215"})(),
+    }
+    mgr.device.bus.motors = motors
+    mgr.device.bus.write_calibration = lambda calibration: saved.update(calibration)
+    mgr.device._save_calibration = lambda: None
+    mgr.device.calibration_fpath = "x"
+    mgr._homing_offsets = {"elbow_flex": 0, "wrist_roll": 0}
+    mgr._current_request = None
+    mgr._complete_calibration()
+    assert (saved["wrist_roll"].range_min, saved["wrist_roll"].range_max) == (0, 4095)
+    assert (saved["elbow_flex"].range_min, saved["elbow_flex"].range_max) == (900, 3000)
