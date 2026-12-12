@@ -96,7 +96,6 @@ from .utils.config import (
     get_saved_robot_port,
     is_robot_record_clean,
     is_valid_robot_name,
-    list_robot_records,
     save_robot_port,
     save_robot_record,
 )
@@ -311,11 +310,15 @@ def teleoperate_arm(request: TeleoperateRequest):
 
 
 @app.get("/hardware/check")
-def hardware_check(leader_port: str | None = None, follower_port: str | None = None):
-    """Pass/fail for this computer: PyTorch and GPU, Hugging Face, both arms' ports and motors."""
+def hardware_check(
+    leader_port: str | None = None, follower_port: str | None = None, robot_name: str | None = None
+):
+    """Pass/fail for this computer: PyTorch and GPU, Hugging Face, both arms and their motors."""
     from .hardware import handle_hardware_check
 
-    return handle_hardware_check(leader_port, follower_port)
+    if robot_name and not is_valid_robot_name(robot_name):
+        robot_name = None
+    return handle_hardware_check(leader_port, follower_port, robot_name)
 
 
 @app.post("/hardware/reset")
@@ -1318,7 +1321,9 @@ def _record_with_clean(record: dict) -> dict:
 def get_robots():
     """List all saved robot records."""
     try:
-        records = [_record_with_clean(r) for r in list_robot_records()]
+        from .arms import resolve_all_robots
+
+        records = [_record_with_clean(r) for r in resolve_all_robots()]
         return {"status": "success", "robots": records}
     except Exception as e:
         logger.error(f"Error listing robots: {e}")
@@ -1330,10 +1335,77 @@ def get_robot(name: str):
     """Get a single robot record by name."""
     if not is_valid_robot_name(name):
         return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid robot name"})
-    record = get_robot_record(name)
+    from .arms import resolve_robot
+
+    record = resolve_robot(name)
     if record is None:
         return JSONResponse(status_code=404, content={"status": "error", "message": "Robot not found"})
     return {"status": "success", "robot": _record_with_clean(record)}
+
+
+class ArmAssignRequest(BaseModel):
+    candidate: str
+    role: Literal["leader", "follower"]
+
+
+def _robot_or_404(name: str) -> JSONResponse | None:
+    if not is_valid_robot_name(name):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid robot name"})
+    if get_robot_record(name) is None:
+        return JSONResponse(status_code=404, content={"status": "error", "message": "Robot not found"})
+    return None
+
+
+@app.get("/robots/{name}/arms")
+def robot_arms(name: str):
+    """Find this robot's arms by their USB adapters and say, in plain words, what to do next."""
+    from .arms import arm_status
+
+    return _robot_or_404(name) or arm_status(name)
+
+
+@app.post("/robots/{name}/arms/identify")
+def robot_arms_identify(name: str):
+    """Start the wiggle test that tells the leader from the follower."""
+    from .arms import start_identify
+
+    return _robot_or_404(name) or start_identify(name)
+
+
+@app.get("/arms/identify")
+def arms_identify_status():
+    from .arms import identify_status
+
+    return identify_status()
+
+
+@app.post("/arms/identify/cancel")
+def arms_identify_cancel():
+    from .arms import cancel_identify
+
+    return cancel_identify()
+
+
+@app.post("/robots/{name}/arms/assign")
+def robot_arms_assign(name: str, request: ArmAssignRequest):
+    """With only one arm plugged in, the user says which arm it is."""
+    from .arms import assign
+
+    missing = _robot_or_404(name)
+    if missing:
+        return missing
+    try:
+        return assign(name, request.candidate, request.role)
+    except LookupError as exc:
+        return JSONResponse(status_code=409, content={"status": "error", "message": str(exc)})
+
+
+@app.post("/robots/{name}/arms/swap")
+def robot_arms_swap(name: str):
+    """One click when the leader and follower came out the wrong way round."""
+    from .arms import swap
+
+    return _robot_or_404(name) or swap(name)
 
 
 @app.post("/robots/{name}")

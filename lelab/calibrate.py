@@ -100,25 +100,17 @@ class CalibrationRequest:
     robot_name: str | None = None  # When set, write port + config back into the robot record on success
 
 
-MOTOR_CHECK_HINT = (
-    "A motor did not answer. Check that the arm's power supply is plugged in and switched on, "
-    "and that every cable between the motors is pushed in all the way, then try again."
-)
-PORT_BUSY_HINT = (
-    "The arm's USB port is busy. Stop teleoperation or recording on the other pages, "
-    "or unplug the arm's USB cable and plug it back in, then try again."
-)
+def _arm_label(device_type: str | None) -> str:
+    return "follower arm" if device_type == "robot" else "leader arm"
 
 
-def explain_calibration_error(exc: BaseException) -> str:
-    """The reason calibration failed, with what to do about it first."""
-    text = str(exc).strip() or type(exc).__name__
-    lowered = text.lower()
-    if "missing motor ids" in lowered or "motor check failed" in lowered:
-        return f"{MOTOR_CHECK_HINT}\n\n{text}"
-    if "access is denied" in lowered or "permission denied" in lowered or "could not open port" in lowered:
-        return f"{PORT_BUSY_HINT}\n\n{text}"
-    return text
+def explain_calibration_error(exc: BaseException, label: str = "arm") -> str:
+    """The reason calibration failed, naming the arm and the part, never the port."""
+    from .hardware import describe_hardware_error, is_hardware_error, scrub_ports
+
+    if is_hardware_error(exc):
+        return describe_hardware_error(exc, label)
+    return scrub_ports(str(exc).strip() or type(exc).__name__)
 
 
 class CalibrationManager:
@@ -201,6 +193,21 @@ class CalibrationManager:
         try:
             if self.status.calibration_active:
                 return {"success": False, "message": "Calibration already active"}
+            label = _arm_label(request.device_type)
+            if request.robot_name:
+                from .arms import resolve_robot
+
+                fresh = resolve_robot(request.robot_name)
+                role_port = (fresh or {}).get(
+                    "follower_port" if request.device_type == "robot" else "leader_port"
+                )
+                if role_port:
+                    request.port = role_port
+            from . import hardware
+
+            problem = hardware.preflight_arms([(request.port, label)])
+            if problem:
+                return {"success": False, "message": problem}
 
             # Reset status and clear any previous calibration data
             self._start_positions = {}
@@ -235,7 +242,7 @@ class CalibrationManager:
             self._update_status(
                 calibration_active=False,
                 status="error",
-                error=explain_calibration_error(e),
+                error=explain_calibration_error(e, _arm_label(request.device_type)),
                 message="Failed to start calibration",
             )
             return {"success": False, "message": str(e)}
@@ -355,8 +362,8 @@ class CalibrationManager:
         except Exception as e:
             logger.error(f"Calibration error: {e}")
             logger.error(traceback.format_exc())
-            self._update_status(error=explain_calibration_error(e))
-            self._cleanup_and_finish(f"Calibration failed: {e}", status="error")
+            self._update_status(error=explain_calibration_error(e, _arm_label(request.device_type)))
+            self._cleanup_and_finish("Calibration failed.", status="error")
         finally:
             # Ensure we always clean up and reset the active flag
             logger.info("Calibration worker thread finishing")

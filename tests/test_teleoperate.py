@@ -129,7 +129,7 @@ def test_start_teleoperation_reports_connection_failure(
     assert result["success"] is False
     # The message must name the arm that failed (the follower connects first).
     assert "follower" in result["message"].lower()
-    assert "COM_FOLLOWER" in result["message"]
+    assert "COM_FOLLOWER" not in result["message"]
     # State must be reset so the next attempt isn't blocked by the mutex.
     assert teleop.teleoperation_active is False
 

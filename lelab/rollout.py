@@ -43,7 +43,8 @@ logger = logging.getLogger(__name__)
 
 
 class InferenceRequest(BaseModel):
-    follower_port: str
+    follower_port: str = ""
+    robot_name: str | None = None
     follower_config: str
     policy_ref: str  # opaque ref returned by /jobs/{id}/checkpoints
     task: str = ""
@@ -296,6 +297,13 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
 
     # Mutex with teleop and recording: all three drive the same serial bus.
     from . import record as _record, teleoperate as _teleoperate
+
+    if request.robot_name:
+        from .arms import resolve_robot
+
+        fresh = resolve_robot(request.robot_name)
+        if fresh is not None and fresh.get("follower_port"):
+            request.follower_port = fresh["follower_port"]
 
     with _state_lock:
         if _teleoperate.teleoperation_active:

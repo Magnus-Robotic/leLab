@@ -362,6 +362,9 @@ def get_default_robot_config(robot_type: str, available_configs: list):
 # Characters disallowed in a robot name (filesystem safety)
 _INVALID_NAME_CHARS = ("/", "\\", "..")
 _ROBOT_STRING_FIELDS = ("leader_port", "follower_port", "leader_config", "follower_config")
+_ROBOT_IDENTITY_FIELDS = tuple(
+    f"{role}_{part}" for role in ("leader", "follower") for part in ("serial", "usb_location", "vid_pid")
+)
 _ROBOT_LIST_FIELDS = ("cameras",)
 
 
@@ -380,7 +383,7 @@ def is_valid_robot_name(name: str) -> bool:
 
 def _empty_record(name: str) -> dict:
     record: dict = {"name": name}
-    for field in _ROBOT_STRING_FIELDS:
+    for field in _ROBOT_STRING_FIELDS + _ROBOT_IDENTITY_FIELDS:
         record[field] = ""
     for field in _ROBOT_LIST_FIELDS:
         record[field] = []
@@ -441,7 +444,7 @@ def save_robot_record(name: str, data: dict, allow_create: bool = True) -> bool:
         return False
 
     record = existing if existing is not None else _empty_record(name)
-    for field in _ROBOT_STRING_FIELDS:
+    for field in _ROBOT_STRING_FIELDS + _ROBOT_IDENTITY_FIELDS:
         if field in data and isinstance(data[field], str):
             record[field] = data[field]
     for field in _ROBOT_LIST_FIELDS:

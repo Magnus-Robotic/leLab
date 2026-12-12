@@ -116,3 +116,11 @@ def _arms_pass_the_hardware_check(request: pytest.FixtureRequest, monkeypatch: p
     from lelab import hardware
 
     monkeypatch.setattr(hardware, "preflight_arms", lambda arms: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_usb_adapters_unless_a_test_adds_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Arm lookup reads the host's USB devices; a developer's plugged-in arm must not change a test."""
+    from lelab import arms
+
+    monkeypatch.setattr(arms, "_comports", lambda: [])
