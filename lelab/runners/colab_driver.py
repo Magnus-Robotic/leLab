@@ -51,6 +51,15 @@ def emit(msg: str) -> None:
     print(msg, flush=True)
 
 
+def redact(args: tuple[str, ...] | list[str]) -> str:
+    """The command as text, with every secret passed through --env hidden."""
+    shown = []
+    for arg in args:
+        name, sep, _ = arg.partition("=")
+        shown.append(f"{name}=***" if sep and ("TOKEN" in name or "KEY" in name) else arg)
+    return " ".join(shown)
+
+
 def colab(*args: str, check: bool = True, timeout: float = 900.0) -> subprocess.CompletedProcess:
     binary = shutil.which("colab")
     if binary is None:
@@ -58,17 +67,64 @@ def colab(*args: str, check: bool = True, timeout: float = 900.0) -> subprocess.
     proc = subprocess.run(
         [binary, *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         stdin=subprocess.DEVNULL,
-        env={**os.environ, "OAUTHLIB_RELAX_TOKEN_SCOPE": "1"},
+        env={
+            **os.environ,
+            "OAUTHLIB_RELAX_TOKEN_SCOPE": "1",
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        },
     )
     if check and proc.returncode != 0:
         raise RuntimeError(
-            f"`colab {' '.join(args)}` failed ({proc.returncode}): "
+            f"`colab {redact(args)}` failed ({proc.returncode}): "
             f"{(proc.stderr or proc.stdout or '').strip()[:400]}"
         )
     return proc
+
+
+def show_remote_log_tail(session: str, out_dir: Path, lines: int = 40) -> None:
+    """What the Colab GPU said before it failed, so the job log shows the real reason."""
+    local_log = out_dir / "remote-train.log"
+    got = colab("download", "-s", session, VM_LOG, str(local_log), check=False, timeout=300)
+    if got.returncode != 0 or not local_log.exists():
+        return
+    tail = local_log.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
+    if tail:
+        emit("[colab] last lines from the Colab GPU:")
+        for line in tail:
+            emit(line)
+
+
+def start_training(session: str, gpu: str, argv_json: str, out_dir: Path, token: str) -> None:
+    emit(f"[colab] requesting a free {gpu} GPU...")
+    colab("new", "-s", session, "--gpu", gpu, timeout=600)
+    emit(f"COLAB_SESSION: {session}")
+    emit("[colab] GPU session ready.")
+    try:
+        here = Path(__file__).parent
+        argv_path = out_dir / "train_argv.json"
+        argv_path.write_text(argv_json)
+        colab("upload", "-s", session, str(here / "colab_vm_train.py"), VM_SCRIPT)
+        colab("upload", "-s", session, str(argv_path), VM_ARGV)
+        emit("[colab] training script uploaded.")
+
+        exec_args = ["exec", "-s", session, "-f", VM_SCRIPT, *NO_TIMEOUT]
+        if token:
+            exec_args += ["--env", f"HF_TOKEN={token}"]
+        started = colab(*exec_args, timeout=900)
+        for line in (started.stdout or "").splitlines():
+            if line.strip():
+                emit(line.rstrip())
+    except Exception:
+        show_remote_log_tail(session, out_dir)
+        emit("[colab] training did not start; releasing the GPU...")
+        colab("stop", "-s", session, check=False, timeout=300)
+        raise
+    emit("[colab] training started on the GPU. This machine can now be closed.")
 
 
 def main() -> int:
@@ -85,28 +141,7 @@ def main() -> int:
     token = os.environ.get("HF_TOKEN", "")
 
     if not args.reattach:
-        emit(f"[colab] requesting a free {args.gpu} GPU...")
-        colab("new", "-s", args.session, "--gpu", args.gpu, timeout=600)
-        # The marker ColabCliJobRunner scrapes to persist the session name.
-        emit(f"COLAB_SESSION: {args.session}")
-        emit("[colab] GPU session ready.")
-
-        here = Path(__file__).parent
-        argv_path = out_dir / "train_argv.json"
-        argv_path.write_text(args.argv_json)
-        colab("upload", "-s", args.session, str(here / "colab_vm_train.py"), VM_SCRIPT)
-        colab("upload", "-s", args.session, str(argv_path), VM_ARGV)
-        emit("[colab] training script uploaded.")
-
-        exec_args = ["exec", "-s", args.session, "-f", VM_SCRIPT, *NO_TIMEOUT]
-        if token:
-            # Injected into the VM process only; never logged, never on disk.
-            exec_args += ["--env", f"HF_TOKEN={token}"]
-        started = colab(*exec_args, timeout=900)
-        for line in (started.stdout or "").splitlines():
-            if line.strip():
-                emit(line.rstrip())
-        emit("[colab] training started on the GPU. This machine can now be closed.")
+        start_training(args.session, args.gpu, args.argv_json, out_dir, token)
     else:
         emit(f"[colab] re-attached to session {args.session}.")
 
@@ -117,7 +152,7 @@ def main() -> int:
         local_log = out_dir / "remote-train.log"
         got = colab("download", "-s", args.session, VM_LOG, str(local_log), check=False, timeout=300)
         if got.returncode == 0 and local_log.exists():
-            lines = local_log.read_text(errors="replace").splitlines()
+            lines = local_log.read_text(encoding="utf-8", errors="replace").splitlines()
             for line in lines[sent:]:
                 emit(line)
             sent = max(sent, len(lines))

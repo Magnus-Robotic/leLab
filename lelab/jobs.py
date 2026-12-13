@@ -258,6 +258,8 @@ class SubprocessJobRunner:
         # block-buffering hides log lines from our parser for many seconds.
         child_env = os.environ.copy()
         child_env["PYTHONUNBUFFERED"] = "1"
+        child_env["PYTHONUTF8"] = "1"
+        child_env["PYTHONIOENCODING"] = "utf-8"
 
         # start_new_session=True puts the child in its own session/process
         # group. Without it, signals sent to the uvicorn worker (e.g. when
@@ -269,6 +271,8 @@ class SubprocessJobRunner:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             universal_newlines=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
             env=child_env,
             start_new_session=True,
