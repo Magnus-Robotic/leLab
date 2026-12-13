@@ -222,21 +222,54 @@ class Probe:
     busy: bool = False
 
 
+OPEN_ATTEMPTS = 3
+REOPEN_WAIT_S = 0.4
+
+
+def responding_ids(bus) -> list[int]:
+    """Motor ids that answer. Broadcast ping often misses motors on Windows, so each missing one is asked by name."""
+    from .hardware import PING_RETRIES, SO101_MOTORS
+
+    found: set[int] = set()
+    with suppress(Exception):
+        found.update(i for i in (bus.broadcast_ping(num_retry=PING_RETRIES) or {}) if i in SO101_MOTORS)
+    for motor_id in SO101_MOTORS:
+        if motor_id not in found:
+            with suppress(Exception):
+                if bus.ping(motor_id, num_retry=PING_RETRIES) is not None:
+                    found.add(motor_id)
+    return sorted(found)
+
+
+def _connect_with_retries(port: str):
+    """Windows can take a moment to let go of a port that was just closed."""
+    from .hardware import _close_bus, _open_bus
+
+    last: Exception | None = None
+    for attempt in range(OPEN_ATTEMPTS):
+        bus = None
+        try:
+            bus = _open_bus(port)
+            bus.connect(handshake=False)
+            return bus
+        except Exception as exc:
+            last = exc
+            _close_bus(bus)
+            if attempt + 1 < OPEN_ATTEMPTS:
+                time.sleep(REOPEN_WAIT_S)
+    raise last if last is not None else RuntimeError(f"Could not open {port}")
+
+
 def probe(adapter: Adapter) -> Probe:
     """Which motor ids answer on this adapter. Silence means no arm, or an arm with its power off."""
-    from .hardware import SO101_MOTORS, _close_bus, _open_bus
+    from .hardware import _close_bus
 
     if adapter.port in held_ports():
         return Probe(ids=[], busy=True)
     bus = None
     try:
-        bus = _open_bus(adapter.port)
-        bus.connect(handshake=False)
-        found = bus.broadcast_ping(num_retry=1) or {}
-        ids = sorted(i for i in found if i in SO101_MOTORS)
-        if not ids:
-            ids = [i for i in SO101_MOTORS if bus.ping(i) is not None]
-        return Probe(ids=ids)
+        bus = _connect_with_retries(adapter.port)
+        return Probe(ids=responding_ids(bus))
     except Exception as exc:
         text = str(exc).lower() + str(exc.__cause__ or "").lower()
         busy = any(m in text for m in ("access is denied", "permission", "busy", "being used"))
@@ -491,21 +524,21 @@ class IdentifySession:
         self._stop.set()
 
     def _open(self) -> list[_Watch]:
-        from .hardware import SO101_MOTORS, _open_bus
+        from .hardware import SO101_MOTORS, _close_bus
 
         watches = []
         for adapter in self.candidates:
             try:
-                bus = _open_bus(adapter.port)
-                bus.connect(handshake=False)
+                bus = _connect_with_retries(adapter.port)
             except Exception as exc:
-                logger.info("Could not open %s for the wiggle test: %s", adapter.port, exc)
+                logger.warning("Could not open %s for the wiggle test: %s", adapter.port, exc)
+                continue
+            names = [SO101_MOTORS[i][0] for i in responding_ids(bus)]
+            if not names:
+                logger.warning("No motor answered on %s for the wiggle test", adapter.port)
+                _close_bus(bus)
                 continue
             hold_device(SimpleNamespace(bus=bus, cameras={}), DETECTION_OWNER)
-            found = bus.broadcast_ping(num_retry=1) or {}
-            names = [SO101_MOTORS[i][0] for i in sorted(found) if i in SO101_MOTORS]
-            if not names:
-                continue
             with suppress(Exception):
                 bus.disable_torque(names)
             watches.append(_Watch(adapter, bus, names))
@@ -523,7 +556,10 @@ class IdentifySession:
             watches = self._open()
             if len(watches) < max(2, len(self.roles)):
                 self.state = "failed"
-                self.message = "One of the arms stopped answering. Check both arms' power, then try again."
+                self.message = (
+                    "One arm did not answer. Check that both arms' power supplies are plugged in "
+                    "and both USB cables are in, then click Try again."
+                )
                 return
             self.state = "waiting"
             started = time.time()

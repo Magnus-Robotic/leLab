@@ -445,3 +445,44 @@ def test_arm_endpoints_never_show_a_port(client, usb, monkeypatch):
     assert "COM" not in str(swapped)
     assert client.get("/robots/nobody/arms").status_code == 404
     assert client.get("/arms/identify").json()["state"] in {"idle", "cancelled", "done", "failed"}
+
+
+class _FlakyBroadcastBus(_Bus):
+    """Broadcast ping finds nothing, as it often does on Windows, but every motor answers by name."""
+
+    def broadcast_ping(self, num_retry: int = 0) -> dict[int, int] | None:
+        return None
+
+
+def test_the_wiggle_finds_arms_when_broadcast_ping_misses_them(usb):
+    import time
+
+    from lelab import arms
+
+    _robot()
+    for device, serial in (("COM7", "A"), ("COM8", "B")):
+        _plug(usb, device, serial)
+        usb["buses"][device] = _FlakyBroadcastBus(device)
+    arms.start_identify("bench")
+    deadline = time.time() + 5
+    while arms.identify_status()["state"] == "starting" and time.time() < deadline:
+        time.sleep(0.05)
+    assert arms.identify_status()["state"] == "waiting", arms.identify_status()
+    arms.cancel_identify()
+
+
+def test_a_port_windows_has_not_let_go_of_yet_is_opened_on_a_retry(usb, monkeypatch):
+    from lelab import arms, hardware
+
+    bus = _Bus("COM7")
+    calls = {"n": 0}
+
+    def open_bus(port: str) -> _Bus:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("could not open port 'COM7': PermissionError(13, 'Access is denied.')")
+        return bus
+
+    monkeypatch.setattr(hardware, "_open_bus", open_bus)
+    monkeypatch.setattr(arms, "REOPEN_WAIT_S", 0)
+    assert arms.probe(arms.Adapter("COM7", "A", "1-1", "1a86:55d3")).ids == [1, 2, 3, 4, 5, 6]
