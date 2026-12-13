@@ -63,9 +63,11 @@ def main() -> int:
     log.write("+ " + " ".join(argv) + "\n")
 
     # start_new_session detaches the child into its own process group, so it
-    # survives this exec returning AND the local client going away.
+    # survives this exec returning AND the local client going away. The shell
+    # writes the trainer's exit code to train.done, so the driver can tell a
+    # finished run from a crashed one.
     proc = subprocess.Popen(
-        argv,
+        ["/bin/sh", "-c", '"$@"; echo $? > ' + str(DONE), "lelab-train", *argv],
         stdout=log,
         stderr=subprocess.STDOUT,
         env=env,
@@ -73,16 +75,6 @@ def main() -> int:
         start_new_session=True,
     )
     PID.write_text(str(proc.pid))
-
-    # A tiny watcher marks completion so the driver can stop polling without
-    # needing a live kernel connection.
-    watcher = (
-        "import subprocess,sys,pathlib;"
-        f"rc=subprocess.Popen(['/bin/sh','-c','while kill -0 {proc.pid} 2>/dev/null; do sleep 2; done']).wait();"
-        f"p=pathlib.Path('{DONE}');"
-        f"p.write_text('finished')"
-    )
-    subprocess.Popen([sys.executable, "-c", watcher], start_new_session=True)
 
     print(f"started pid={proc.pid} log={LOG}", flush=True)
     return 0

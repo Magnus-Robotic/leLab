@@ -45,6 +45,31 @@ logger = logging.getLogger(__name__)
 _SESSION_RE = re.compile(r"^COLAB_SESSION:\s*(\S+)")
 
 DEFAULT_GPU = "T4"
+COLAB_MAX_WORKERS = 2
+COLAB_RUN_DIR = "/content/outputs/train/run"
+_REPO_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def model_repo_for(job_id: str, username: str) -> str:
+    """The private Hub model repo a Colab run saves into, named after the job."""
+    return f"{username}/{_REPO_NAME_UNSAFE.sub('-', job_id)[:96]}"
+
+
+def with_hub_checkpoints(argv: list[str], repo_id: str, *, save_checkpoint: bool, resume: bool) -> list[str]:
+    """A Colab VM's disk dies with the session, so every checkpoint goes to a private
+    Hub repo as it is saved, and the final model is pushed there too."""
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] in ("--policy.push_to_hub", "--policy.repo_id", "--policy.private"):
+            i += 2
+            continue
+        out.append(argv[i])
+        i += 1
+    out.extend(["--policy.push_to_hub", "true", "--policy.repo_id", repo_id, "--policy.private", "true"])
+    if save_checkpoint and not resume:
+        out.extend(["--save_checkpoint_to_hub", "true"])
+    return out
 
 
 def _session_name(job_id: str) -> str:
@@ -66,6 +91,10 @@ class ColabCliJobRunner(SubprocessJobRunner):
         super().__init__(metrics, log_file_path)
         self._gpu = gpu or DEFAULT_GPU
         self._colab_session: str | None = None
+        self._hf_repo_id: str | None = None
+
+    def hf_repo_id(self) -> str | None:
+        return self._hf_repo_id
 
     @staticmethod
     def _adapt_for_colab_lerobot(argv: list[str]) -> list[str]:
@@ -92,6 +121,10 @@ class ColabCliJobRunner(SubprocessJobRunner):
                 # Every other wandb.* option is equally unknown to 0.7.
                 i += 2 if i + 1 < len(argv) and not argv[i + 1].startswith("--") else 1
                 continue
+            if tok == "--num_workers" and i + 1 < len(argv):
+                out.extend(["--num_workers", str(min(int(argv[i + 1]), COLAB_MAX_WORKERS))])
+                i += 2
+                continue
             if tok == "--dataset.episodes":
                 eps = []
                 i += 1
@@ -104,19 +137,27 @@ class ColabCliJobRunner(SubprocessJobRunner):
             i += 1
         return out
 
-    def _driver_cmd(self, session: str, config: TrainingRequest, output_dir: str) -> list[str]:
+    def _driver_cmd(
+        self, session: str, config: TrainingRequest, output_dir: str, repo_id: str | None = None
+    ) -> list[str]:
         # python3 on the VM, not sys.executable: the command is executed inside
         # the Colab runtime, which has its own interpreter.
-        argv = self._adapt_for_colab_lerobot(
-            build_training_command(config, "/content/outputs/train/run", "python3")
-        )
+        argv = self._adapt_for_colab_lerobot(build_training_command(config, COLAB_RUN_DIR, "python3"))
+        if repo_id:
+            argv = with_hub_checkpoints(
+                argv, repo_id, save_checkpoint=config.save_checkpoint, resume=config.resume
+            )
         return [
             sys.executable,
             str(Path(__file__).parent / "colab_driver.py"),
-            "--session", session,
-            "--gpu", self._gpu,
-            "--argv-json", json.dumps(argv),
-            "--output-dir", output_dir,
+            "--session",
+            session,
+            "--gpu",
+            self._gpu,
+            "--argv-json",
+            json.dumps(argv),
+            "--output-dir",
+            output_dir,
         ]
 
     def _env_with_token(self) -> dict:
@@ -131,9 +172,16 @@ class ColabCliJobRunner(SubprocessJobRunner):
         return env
 
     def start(self, job_id: str, config: TrainingRequest, output_dir: str) -> None:
+        from ..utils.hf_auth import cached_whoami
+
         session = _session_name(job_id)
         self._colab_session = session
-        cmd = self._driver_cmd(session, config, output_dir)
+        username = (cached_whoami() or {}).get("name")
+        if username:
+            self._hf_repo_id = model_repo_for(job_id, username)
+        else:
+            logger.warning("Colab job %s: not signed in to Hugging Face, checkpoints stay on the GPU", job_id)
+        cmd = self._driver_cmd(session, config, output_dir, self._hf_repo_id)
         logger.info("Starting Colab job %s on %s (session %s)", job_id, self._gpu, session)
         self._spawn_with_env(cmd, thread_name=f"colab-job-{job_id}-logs", env=self._env_with_token())
 

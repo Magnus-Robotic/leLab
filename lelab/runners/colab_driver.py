@@ -148,6 +148,80 @@ def start_training(session: str, gpu: str, argv_json: str, out_dir: Path, token:
     emit("[colab] training started on the GPU. This machine can now be closed.")
 
 
+GONE_AFTER_MISSES = 3
+COLLECT_SCRIPT = """\
+import pathlib
+import tarfile
+
+root = pathlib.Path("/content/outputs/train/run/checkpoints")
+steps = sorted((p for p in root.iterdir() if p.name.isdigit()), key=lambda p: int(p.name)) if root.is_dir() else []
+with tarfile.open("__TGZ__", "w:gz") as archive:
+    for step in steps[-1:]:
+        archive.add(step / "pretrained_model", arcname=f"outputs/train/run/checkpoints/{step.name}/pretrained_model")
+print(f"packed {len(steps[-1:])} checkpoint")
+""".replace("__TGZ__", VM_TGZ)
+
+
+def poll(*args: str, timeout: float) -> subprocess.CompletedProcess | None:
+    """One Colab CLI call where slowness costs a poll, not the run: a timeout is None."""
+    try:
+        return colab(*args, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def next_misses(misses: int, sessions: subprocess.CompletedProcess | None, session: str) -> int:
+    """Count polls in a row where Colab answered and the session was not in its list.
+    A failed or slow `colab sessions` says nothing, so it leaves the count alone."""
+    if sessions is None or sessions.returncode != 0:
+        return misses
+    return misses + 1 if session not in (sessions.stdout or "") else 0
+
+
+def training_exit_code(done_text: str) -> int:
+    """train.done holds the trainer's exit code; runs started before that held 'finished'."""
+    text = done_text.strip()
+    if text == "finished":
+        return 0
+    try:
+        return int(text)
+    except ValueError:
+        return 1
+
+
+def model_repo(argv_json: str) -> str:
+    try:
+        argv = json.loads(argv_json)
+    except ValueError:
+        return ""
+    if "--policy.repo_id" in argv:
+        index = argv.index("--policy.repo_id")
+        if index + 1 < len(argv):
+            return str(argv[index + 1])
+    return ""
+
+
+def collect_latest_checkpoint(session: str, out_dir: Path) -> None:
+    emit("[colab] collecting the trained policy...")
+    script = out_dir / "collect_checkpoint.py"
+    script.write_text(COLLECT_SCRIPT, encoding="utf-8")
+    packed = poll("exec", "-s", session, "-f", str(script), *NO_TIMEOUT, timeout=900)
+    if packed is None or packed.returncode != 0:
+        emit("[colab] WARNING: could not pack the trained policy on the GPU.")
+        return
+    tgz = out_dir / "policy.tgz"
+    got = poll("download", "-s", session, VM_TGZ, str(tgz), timeout=1800)
+    if got is None or got.returncode != 0 or not tgz.exists():
+        emit("[colab] WARNING: the policy archive could not be downloaded.")
+        return
+    try:
+        with tarfile.open(tgz) as tf:
+            tf.extractall(out_dir, filter="data")
+        emit(f"[colab] trained policy downloaded to {out_dir}")
+    except Exception as exc:
+        emit(f"[colab] could not unpack the policy archive: {exc}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--session", required=True)
@@ -160,6 +234,7 @@ def main() -> int:
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_TOKEN", "")
+    repo = model_repo(args.argv_json)
 
     if not args.reattach:
         start_training(args.session, args.gpu, args.argv_json, out_dir, token)
@@ -167,55 +242,49 @@ def main() -> int:
         emit(f"[colab] re-attached to session {args.session}.")
 
     sent = 0
-    finished = False
-    while True:
-        time.sleep(POLL_INTERVAL_S)
-        local_log = out_dir / "remote-train.log"
-        got = colab("download", "-s", args.session, VM_LOG, str(local_log), check=False, timeout=300)
-        if got.returncode == 0 and local_log.exists():
-            lines = local_log.read_text(encoding="utf-8", errors="replace").splitlines()
-            for line in lines[sent:]:
-                emit(line)
-            sent = max(sent, len(lines))
+    misses = 0
+    exit_code: int | None = None
+    local_log = out_dir / "remote-train.log"
+    done_marker = out_dir / "train.done"
+    try:
+        while True:
+            time.sleep(POLL_INTERVAL_S)
+            got = poll("download", "-s", args.session, VM_LOG, str(local_log), timeout=300)
+            if got is not None and got.returncode == 0 and local_log.exists():
+                lines = local_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                for line in lines[sent:]:
+                    emit(line)
+                sent = max(sent, len(lines))
 
-        done_marker = out_dir / "train.done"
-        probe = colab("download", "-s", args.session, VM_DONE, str(done_marker), check=False, timeout=120)
-        if probe.returncode == 0 and done_marker.exists():
-            finished = True
-            break
+            done_marker.unlink(missing_ok=True)
+            probe = poll("download", "-s", args.session, VM_DONE, str(done_marker), timeout=120)
+            if probe is not None and probe.returncode == 0 and done_marker.exists():
+                exit_code = training_exit_code(done_marker.read_text(encoding="utf-8", errors="replace"))
+                break
 
-        alive = colab("sessions", check=False, timeout=120)
-        if args.session not in (alive.stdout or ""):
-            emit("[colab] the GPU session is gone; stopping.")
-            break
+            sessions = poll("sessions", timeout=120)
+            if sessions is None or sessions.returncode != 0:
+                emit("[colab] could not reach Colab just now; checking again.")
+            misses = next_misses(misses, sessions, args.session)
+            if misses >= GONE_AFTER_MISSES:
+                emit("[colab] Colab took the free GPU back before training finished.")
+                if repo:
+                    emit(f"[colab] checkpoints saved so far are on Hugging Face: {repo}")
+                break
 
-    if finished:
-        emit("[colab] training finished; collecting the trained policy...")
-        pack = (
-            "import tarfile,pathlib;"
-            "root=pathlib.Path('/content/outputs');"
-            f"t=tarfile.open('{VM_TGZ}','w:gz');"
-            "t.add(root, arcname='outputs') if root.exists() else None;"
-            "t.close();"
-            f"print('packed {VM_TGZ}')"
-        )
-        colab("exec", "-s", args.session, "-c", pack, *NO_TIMEOUT, check=False, timeout=900)
-        tgz = out_dir / "policy.tgz"
-        got = colab("download", "-s", args.session, VM_TGZ, str(tgz), check=False, timeout=1800)
-        if got.returncode == 0 and tgz.exists():
-            try:
-                with tarfile.open(tgz) as tf:
-                    tf.extractall(out_dir, filter="data")
-                emit(f"[colab] trained policy downloaded to {out_dir}")
-            except Exception as exc:
-                emit(f"[colab] could not unpack the policy archive: {exc}")
-        else:
-            emit("[colab] WARNING: the policy archive could not be downloaded.")
+        if exit_code is not None:
+            collect_latest_checkpoint(args.session, out_dir)
+    finally:
+        emit("[colab] releasing the GPU...")
+        poll("stop", "-s", args.session, timeout=300)
+        emit("[colab] GPU released. Nothing is still running or being charged.")
 
-    emit("[colab] releasing the GPU...")
-    colab("stop", "-s", args.session, check=False, timeout=300)
-    emit("[colab] GPU released. Nothing is still running or being charged.")
-    return 0 if finished else 1
+    if exit_code == 0:
+        emit("[colab] training finished.")
+        return 0
+    if exit_code is not None:
+        emit(f"[colab] training stopped with an error (exit code {exit_code}); see the log above.")
+    return 1
 
 
 if __name__ == "__main__":
