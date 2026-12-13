@@ -67,9 +67,10 @@ def test_a_resumed_run_does_not_ask_for_a_second_checkpoint_tree():
     assert "--save_checkpoint_to_hub" not in argv
 
 
-def test_the_model_repo_is_named_after_the_job():
-    assert model_repo_for("act_me_demo_a_20261212_203527", "me") == "me/act_me_demo_a_20261212_203527"
-    assert model_repo_for("act me/odd", "me") == "me/act-me-odd"
+def test_the_model_repo_name_is_short_and_dated_by_the_job():
+    job = "act_chrisvangroll_demo_a_20261212_203527_2026-12-13_16-48-31"
+    assert model_repo_for(job, "me", "act") == "me/lelab-act-261213-164831"
+    assert model_repo_for("act me/odd", "me", "act") == "me/lelab-act-act-me-odd"
 
 
 def _colab_record(tmp_path: Path, hf_repo_id: str | None) -> JobRecord:
@@ -183,7 +184,7 @@ def test_the_session_is_only_given_up_after_three_confirmed_misses(monkeypatch, 
         ]
     )
     code, lines = _run_driver(monkeypatch, tmp_path, fake)
-    assert code == 1
+    assert code == colab_driver.GPU_RECLAIMED_EXIT
     assert sum(1 for c in fake.calls if c[0] == "sessions") == 7
     assert "[colab] checkpoints saved so far are on Hugging Face: me/r" in lines
     assert ("stop", "-s", "s1") in fake.calls
@@ -245,6 +246,8 @@ def test_starting_a_colab_run_names_its_hub_repo_from_the_signed_in_user(monkeyp
     spawned: list[list[str]] = []
     monkeypatch.setattr(ColabCliJobRunner, "_spawn_with_env", lambda self, cmd, **kw: spawned.append(cmd))
     runner = ColabCliJobRunner(TrainingMetrics(), Path("/tmp/unused-log.jsonl"))
-    runner.start("act_me_1", TrainingRequest(dataset_repo_id="me/blocks"), "/tmp/out")
-    assert runner.hf_repo_id() == "me/act_me_1"
-    assert "me/act_me_1" in spawned[0][spawned[0].index("--argv-json") + 1]
+    runner.start(
+        "act_me_blocks_2026-12-13_16-48-31", TrainingRequest(dataset_repo_id="me/blocks"), "/tmp/out"
+    )
+    assert runner.hf_repo_id() == "me/lelab-act-261213-164831"
+    assert "me/lelab-act-261213-164831" in spawned[0][spawned[0].index("--argv-json") + 1]

@@ -276,7 +276,7 @@ def repair_local_dataset(repo_id: str) -> str | None:
     except Exception as e:
         logger.info("%s has no usable episode index (%s) — rebuilding it from disk", repo_id, e)
 
-    info = json.loads((root / "meta" / "info.json").read_text())
+    info = json.loads((root / "meta" / "info.json").read_text(encoding="utf-8"))
     fps = info["fps"]
     recorded_episodes = info.get("total_episodes", 0)
 

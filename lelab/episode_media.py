@@ -96,7 +96,7 @@ def resolve_dataset_dir(repo_id: str) -> Path:
 def read_info(dataset_dir: Path) -> dict[str, Any]:
     """Parsed ``meta/info.json``."""
     try:
-        with open(dataset_dir / "meta" / "info.json") as f:
+        with open(dataset_dir / "meta" / "info.json", encoding="utf-8") as f:
             return json.load(f)
     except (OSError, json.JSONDecodeError) as e:
         raise DatasetNotFoundError(f"Unreadable meta/info.json in {dataset_dir}: {e}") from e

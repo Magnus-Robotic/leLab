@@ -21,6 +21,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import json
+import locale
 import logging
 import os
 import re
@@ -610,9 +611,11 @@ def _read_checkpoint_config(ckpt: JobCheckpoint) -> dict[str, object]:
                  model repo); both resolve via hf_hub_download.
     """
     if ckpt.source == "local":
-        with open(Path(ckpt.ref) / "config.json") as f:
+        with open(Path(ckpt.ref) / "config.json", encoding="utf-8") as f:
             return json.load(f)
     from huggingface_hub import hf_hub_download
+
+    from .utils.hub_cache import hub_cache_dir
 
     m = _HUB_CKPT_REF_RE.match(ckpt.ref)
     if m:
@@ -624,9 +627,46 @@ def _read_checkpoint_config(ckpt: JobCheckpoint) -> dict[str, object]:
             raise ValueError(f"Bad hub ref: {ckpt.ref!r}")
         repo_id = m.group("repo")
         filename = "config.json"
-    local_path = hf_hub_download(repo_id=repo_id, filename=filename, repo_type="model")
-    with open(local_path) as f:
+    local_path = hf_hub_download(
+        repo_id=repo_id, filename=filename, repo_type="model", cache_dir=hub_cache_dir()
+    )
+    with open(local_path, encoding="utf-8") as f:
         return json.load(f)
+
+
+HF_TOKEN_IN_TEXT = re.compile(r"hf_[A-Za-z0-9]{30,}")
+TOKENS_SCRUBBED_MARKER = ".hf-tokens-scrubbed-v1"
+
+
+def _read_meta_text(meta: Path) -> str:
+    raw = meta.read_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode(locale.getpreferredencoding(False), errors="replace")
+
+
+def scrub_hf_tokens(log_path: Path) -> bool:
+    """Older Colab runs could write the Hugging Face key into a job log."""
+    raw = log_path.read_bytes()
+    text = raw.decode("utf-8", errors="surrogateescape")
+    cleaned = HF_TOKEN_IN_TEXT.sub("hf_***", text)
+    if cleaned == text:
+        return False
+    tmp = log_path.with_suffix(log_path.suffix + ".scrub")
+    tmp.write_bytes(cleaned.encode("utf-8", errors="surrogateescape"))
+    os.replace(tmp, log_path)
+    return True
+
+
+def colab_reclaimed_message(metrics: TrainingMetrics) -> str:
+    where = f" at step {metrics.current_step:,}" if metrics.current_step else ""
+    if metrics.current_step and metrics.total_steps:
+        where += f" of {metrics.total_steps:,}"
+    return (
+        f"Google Colab took the free GPU back{where}. "
+        "Any checkpoint saved before then is still listed and can run on the robot."
+    )
 
 
 def _generate_job_id(policy_type: str, dataset_repo_id: str) -> str:
@@ -636,6 +676,12 @@ def _generate_job_id(policy_type: str, dataset_repo_id: str) -> str:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     dataset_slug = _SLUG_RE.sub("_", dataset_repo_id).strip("_") or "dataset"
     return f"{policy_type}_{dataset_slug}_{timestamp}"
+
+
+def _colab_gpu_reclaimed_exit() -> int:
+    from .runners.colab_driver import GPU_RECLAIMED_EXIT
+
+    return GPU_RECLAIMED_EXIT
 
 
 def _job_dir(output_root: Path, job_id: str) -> Path:
@@ -699,6 +745,27 @@ class JobRegistry:
         self._migrate_legacy_cwd_jobs()
         self._load_from_disk()
         self._start_watchdog()
+        threading.Thread(target=self._scrub_old_logs, name="job-log-token-scrub", daemon=True).start()
+
+    def _scrub_old_logs(self) -> None:
+        marker = self._output_root / TOKENS_SCRUBBED_MARKER
+        if marker.exists():
+            return
+        with self._lock:
+            running = {jid for jid, record in self._records.items() if record.state == "running"}
+        scrubbed = 0
+        for log_path in self._output_root.glob("*/log.jsonl"):
+            if log_path.parent.name in running:
+                continue
+            try:
+                scrubbed += scrub_hf_tokens(log_path)
+            except OSError as exc:
+                logger.warning("Could not check %s for a saved key: %s", log_path, exc)
+                return
+        if scrubbed:
+            logger.warning("Removed a Hugging Face key from %d old job log(s)", scrubbed)
+        with contextlib.suppress(OSError):
+            marker.write_text("done\n", encoding="utf-8")
 
     def _migrate_legacy_cwd_jobs(self) -> None:
         """One-shot migration from cwd-relative `outputs/train/` to the new
@@ -753,7 +820,7 @@ class JobRegistry:
         if not meta.is_file():
             return
         try:
-            data = json.loads(meta.read_text())
+            data = json.loads(_read_meta_text(meta))
         except Exception as exc:
             logger.warning("Migration: could not parse %s: %s", meta, exc)
             return
@@ -1147,7 +1214,7 @@ class JobRegistry:
             if not meta.exists():
                 continue
             try:
-                data = json.loads(meta.read_text())
+                data = json.loads(_read_meta_text(meta))
                 record = JobRecord.model_validate(data)
             except Exception as exc:
                 logger.warning("Skipping malformed job.json at %s: %s", meta, exc)
@@ -1280,13 +1347,16 @@ class JobRegistry:
             elif record.runner == "colab":
                 self._sync_colab_session(record, runner)
             rc = runner.returncode()
+            reclaimed = record.runner == "colab" and rc == _colab_gpu_reclaimed_exit()
             with self._lock:
                 if record.wandb_run_url is None:
                     record.wandb_run_url = runner.wandb_run_url()
-                record.state = "done" if rc == 0 else "failed"
+                record.state = "done" if rc == 0 else "interrupted" if reclaimed else "failed"
                 record.ended_at = time.time()
                 record.exit_code = rc
-                if rc != 0 and record.error_message is None:
+                if reclaimed:
+                    record.error_message = colab_reclaimed_message(record.metrics)
+                elif rc != 0 and record.error_message is None:
                     record.error_message = f"Job exited with code {rc}"
                 self._runners.pop(jid, None)
             self._persist(record, force=True)
@@ -1335,7 +1405,7 @@ class JobRegistry:
         # Atomic write so a crash mid-write never strands a half-written file
         # that would skip the job on next _load_from_disk.
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(record.model_dump_json(indent=2))
+        tmp.write_text(record.model_dump_json(indent=2), encoding="utf-8")
         os.replace(tmp, path)
 
 

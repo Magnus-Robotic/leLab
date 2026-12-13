@@ -24,10 +24,13 @@ via huggingface_hub.snapshot_download before we spawn the subprocess.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import hashlib
 import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -38,6 +41,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from .utils.config import setup_follower_calibration_file
+from .utils.hub_cache import hub_cache_dir, path_too_long_message
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +128,19 @@ def _resolve_policy_path(policy_ref: str) -> str:
     snapshot_download and its root is returned directly."""
     if Path(policy_ref).is_dir():
         return policy_ref
+    try:
+        return _download_policy(policy_ref)
+    except OSError as exc:
+        message = path_too_long_message(exc)
+        if message:
+            raise RuntimeError(message) from exc
+        raise
+
+
+def _download_policy(policy_ref: str) -> str:
     from huggingface_hub import snapshot_download
 
+    cache_dir = hub_cache_dir()
     m = _HUB_REF_RE.match(policy_ref)
     if m:
         repo_id, step_dir = m.group("repo"), m.group("step_dir")
@@ -133,11 +148,12 @@ def _resolve_policy_path(policy_ref: str) -> str:
             repo_id=repo_id,
             repo_type="model",
             allow_patterns=[f"checkpoints/{step_dir}/pretrained_model/*"],
+            cache_dir=cache_dir,
         )
         return str(Path(local_root) / "checkpoints" / step_dir / "pretrained_model")
     m = _HUB_ROOT_REF_RE.match(policy_ref)
     if m:
-        return snapshot_download(repo_id=m.group("repo"), repo_type="model")
+        return snapshot_download(repo_id=m.group("repo"), repo_type="model", cache_dir=cache_dir)
     raise ValueError(f"Unrecognised policy ref: {policy_ref!r}")
 
 
@@ -147,12 +163,94 @@ def _read_policy_config(policy_path: str) -> dict[str, Any]:
     if not config_path.is_file():
         return {}
     try:
-        with open(config_path) as fh:
+        with open(config_path, encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except Exception as exc:
         logger.warning("Failed to read policy config at %s: %s", config_path, exc)
         return {}
+
+
+def _policy_config_fields(policy_type: str) -> set[str] | None:
+    """The config.json keys this computer's LeRobot accepts for a policy type, or None if unknown."""
+    try:
+        import lerobot.policies  # noqa: F401
+        from lerobot.configs.policies import PreTrainedConfig
+
+        return {f.name for f in dataclasses.fields(PreTrainedConfig.get_choice_class(policy_type))}
+    except Exception as exc:
+        logger.info("Could not read LeRobot's fields for policy type %r: %s", policy_type, exc)
+        return None
+
+
+def _unknown_config_keys(cfg: dict[str, Any], fields: set[str]) -> list[str]:
+    return sorted(key for key in cfg if key != "type" and key not in fields)
+
+
+def _compat_root() -> Path:
+    cache = hub_cache_dir()
+    if cache:
+        return Path(cache) / "compat"
+    return Path.home() / ".cache" / "huggingface" / "lerobot" / "lelab-compat"
+
+
+def _link_or_copy(src: str, dst: str) -> str:
+    try:
+        os.link(os.path.realpath(src), dst)
+    except OSError:
+        shutil.copy2(src, dst)
+    return dst
+
+
+def _policy_dir_digest(source: Path, cfg: dict[str, Any]) -> str:
+    files = sorted(
+        (str(item.relative_to(source)), item.stat().st_size, int(item.stat().st_mtime))
+        for item in source.rglob("*")
+        if item.is_file()
+    )
+    payload = json.dumps([str(source.resolve()), cfg, files], sort_keys=True, default=str)
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _compatible_policy_dir(policy_path: str, fields_for=_policy_config_fields) -> str:
+    """A model trained with a newer LeRobot can carry config keys this computer's
+    LeRobot rejects outright, so the run would die before the arm moves. Those
+    keys are left out of a linked copy of the model; the original is untouched."""
+    cfg = _read_policy_config(policy_path)
+    policy_type = cfg.get("type")
+    if not isinstance(policy_type, str):
+        return policy_path
+    fields = fields_for(policy_type)
+    if not fields:
+        return policy_path
+    unknown = _unknown_config_keys(cfg, fields)
+    if not unknown:
+        return policy_path
+    source = Path(policy_path)
+    try:
+        target = _compat_root() / _policy_dir_digest(source, cfg)
+        if not (target / "config.json").is_file():
+            staging = target.with_name(target.name + ".partial")
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(
+                source,
+                staging,
+                copy_function=_link_or_copy,
+                ignore=lambda folder, names: ["config.json"] if Path(folder) == source else [],
+            )
+            kept = {key: value for key, value in cfg.items() if key not in unknown}
+            (staging / "config.json").write_text(json.dumps(kept, indent=4), encoding="utf-8")
+            shutil.rmtree(target, ignore_errors=True)
+            staging.rename(target)
+    except OSError as exc:
+        logger.warning("Could not make a copy of the model without %s: %s", ", ".join(unknown), exc)
+        return policy_path
+    logger.warning(
+        "This model was trained with a newer LeRobot; running it without the settings this "
+        "LeRobot does not know: %s",
+        ", ".join(unknown),
+    )
+    return str(target)
 
 
 def _rollout_inference_args(policy_path: str) -> list[str]:
@@ -260,6 +358,13 @@ def _friendly_hint(error_text: str | None) -> str | None:
         return "A camera doesn't support the configured resolution — open camera settings and click Auto."
     if "permission" in low and ("port" in low or "com" in low):
         return "Couldn't open the serial port — close anything else using it, or run `lelab --stop`."
+    if "are not valid for" in low or "decodingerror" in low:
+        return (
+            "This model was trained with a newer LeRobot than this computer has. "
+            "Download Start Magnus Lab again from the Lab tab to update, then try again."
+        )
+    if "longer than windows allows" in low:
+        return "Windows could not save the model's files because the folder path is too long."
     if "relative-action" in low or "relative chunk actions" in low:
         return (
             "This policy was trained with relative actions and needs RTC (chunked) inference. "
@@ -345,7 +450,8 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
         # because lerobot appends `.json` itself when constructing
         # `calibration_dir / f"{id}.json"`.
         follower_id = setup_follower_calibration_file(request.follower_config)
-        policy_path = _resolve_policy_path(request.policy_ref)
+        policy_path = _compatible_policy_dir(_resolve_policy_path(request.policy_ref))
+        device = _detect_device()
 
         cmd = [
             sys.executable,
@@ -353,7 +459,7 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             "lerobot.scripts.lerobot_rollout",
             "--strategy.type=base",
             f"--policy.path={policy_path}",
-            f"--policy.device={_detect_device()}",
+            f"--policy.device={device}",
             "--robot.type=so101_follower",
             f"--robot.port={request.follower_port}",
             f"--robot.id={follower_id}",
@@ -367,7 +473,7 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
         log_dir = Path.home() / ".cache" / "huggingface" / "lerobot" / "inference_logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{int(time.time())}.log"
-        log_handle = log_path.open("w", buffering=1)
+        log_handle = log_path.open("w", buffering=1, encoding="utf-8", errors="replace")
 
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
@@ -423,9 +529,10 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             "policy_ref": request.policy_ref,
             "duration_s": request.duration_s,
             "log_path": str(log_path),
+            "device": device,
         }
-    logger.info("Inference started: pid=%s policy=%s", proc.pid, policy_path)
-    return {"success": True, "message": "Inference started", "log_path": str(log_path)}
+    logger.info("Inference started: pid=%s policy=%s device=%s", proc.pid, policy_path, device)
+    return {"success": True, "message": "Inference started", "log_path": str(log_path), "device": device}
 
 
 def handle_stop_inference() -> dict[str, Any]:
@@ -505,4 +612,5 @@ def handle_inference_status() -> dict[str, Any]:
             "duration_s": _inference_meta.get("duration_s"),
             "policy_ref": _inference_meta.get("policy_ref"),
             "log_path": _inference_meta.get("log_path"),
+            "device": _inference_meta.get("device"),
         }
