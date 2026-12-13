@@ -245,7 +245,7 @@ class SubprocessJobRunner:
         write; _consume_lines closes it when its iterator is exhausted."""
         if self._log_file_path is not None:
             self._log_file_path.parent.mkdir(parents=True, exist_ok=True)
-            self._log_file = self._log_file_path.open("a", buffering=1)
+            self._log_file = self._log_file_path.open("a", buffering=1, encoding="utf-8", errors="replace")
 
     def _spawn(self, cmd: list[str], thread_name: str) -> None:
         """Open the log sink, launch `cmd`, and start the stdout pump thread."""
@@ -472,7 +472,7 @@ class TailingJobRunner:
                         return
                     self._stop_event.wait(0.5)
                     continue
-                with self._log_file_path.open() as f:
+                with self._log_file_path.open(encoding="utf-8", errors="replace") as f:
                     f.seek(self._tail_offset)
                     while not self._stop_event.is_set():
                         raw = f.readline()
@@ -984,7 +984,7 @@ class JobRegistry:
         if not path.exists():
             return []
         out: list[LogLine] = []
-        with path.open() as f:
+        with path.open(encoding="utf-8", errors="replace") as f:
             for raw in f:
                 raw = raw.strip()
                 if not raw:
@@ -1009,7 +1009,7 @@ class JobRegistry:
         if not path.exists():
             return []
         points: list[MetricsHistoryPoint] = []
-        with path.open() as f:
+        with path.open(encoding="utf-8", errors="replace") as f:
             for raw in f:
                 raw = raw.strip()
                 if not raw:
