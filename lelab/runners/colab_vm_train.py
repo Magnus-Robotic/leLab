@@ -22,6 +22,7 @@ LOG = CONTENT / "train.log"
 DONE = CONTENT / "train.done"
 FAILED = CONTENT / "train.failed"
 PID = CONTENT / "train.pid"
+LEROBOT_ON_COLAB = "lerobot[dataset]==0.7.1"
 
 
 def main() -> int:
@@ -46,10 +47,10 @@ def main() -> int:
     # A fresh Colab runtime has no lerobot. Install it before training; the
     # [dataset] extra pulls the av codecs episode decoding needs. ([train] does
     # not exist in 0.7 - asking for it fails the install outright.)
-    log.write("+ installing lerobot on the Colab GPU (about a minute)\n")
+    log.write("+ installing " + LEROBOT_ON_COLAB + " on the Colab GPU (about a minute)\n")
     log.flush()
     install = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "lerobot[dataset]"],
+        [sys.executable, "-m", "pip", "install", "-q", LEROBOT_ON_COLAB],
         stdout=log,
         stderr=subprocess.STDOUT,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},

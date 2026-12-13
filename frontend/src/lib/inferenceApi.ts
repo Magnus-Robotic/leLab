@@ -27,6 +27,10 @@ export interface InferenceStatus {
   log_path: string | null;
   exited?: boolean;
   exit_code?: number | null;
+  outcome?: "ok" | "ran_with_warning" | "failed";
+  error?: string | null;
+  hint?: string | null;
+  device?: string | null;
 }
 
 export async function startInference(
@@ -62,3 +66,26 @@ export async function getInferenceStatus(
     action: "Get inference status",
   });
 }
+
+export interface RunFailure {
+  hint: string | null;
+  error: string | null;
+  logPath: string | null;
+}
+
+export function runFailure(status: InferenceStatus): RunFailure | null {
+  if (!status.exited) return null;
+  const failed =
+    status.outcome === "failed" ||
+    (status.outcome === undefined && status.exit_code !== 0);
+  if (!failed) return null;
+  return {
+    hint: status.hint ?? null,
+    error: status.error ?? null,
+    logPath: status.log_path ?? null,
+  };
+}
+
+export const SLOW_COMPUTER_NOTE =
+  "This computer has no graphics card the model can use, so it runs on the processor. " +
+  "The arm will move slowly, in small steps. That is expected here.";

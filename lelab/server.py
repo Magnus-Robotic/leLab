@@ -674,7 +674,7 @@ def list_hub_jobs():
             authors.append(o["name"])
 
     try:
-        jobs = api.list_jobs()
+        jobs = [_hub_job_summary(ji) for ji in api.list_jobs()]
     except Exception as exc:
         logger.warning("list_jobs failed: %s", exc)
         jobs = []
@@ -700,20 +700,21 @@ def list_hub_jobs():
 
     return {
         "authenticated": True,
-        "jobs": [
-            {
-                "id": ji.id,
-                "created_at": ji.created_at.isoformat() if ji.created_at else None,
-                "docker_image": ji.docker_image,
-                "space_id": ji.space_id,
-                "flavor": ji.flavor,
-                "status": ({"stage": ji.status.stage, "message": ji.status.message} if ji.status else None),
-                "owner": ji.owner.name if ji.owner else None,
-                "url": ji.url,
-            }
-            for ji in jobs
-        ],
+        "jobs": jobs,
         "models": models,
+    }
+
+
+def _hub_job_summary(ji) -> dict:
+    return {
+        "id": ji.id,
+        "created_at": ji.created_at.isoformat() if ji.created_at else None,
+        "docker_image": ji.docker_image,
+        "space_id": ji.space_id,
+        "flavor": ji.flavor,
+        "status": ({"stage": ji.status.stage, "message": ji.status.message} if ji.status else None),
+        "owner": ji.owner.name if ji.owner else None,
+        "url": ji.url,
     }
 
 

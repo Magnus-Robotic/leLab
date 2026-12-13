@@ -149,6 +149,7 @@ def start_training(session: str, gpu: str, argv_json: str, out_dir: Path, token:
 
 
 GONE_AFTER_MISSES = 3
+GPU_RECLAIMED_EXIT = 75
 COLLECT_SCRIPT = """\
 import pathlib
 import tarfile
@@ -243,6 +244,7 @@ def main() -> int:
 
     sent = 0
     misses = 0
+    reclaimed = False
     exit_code: int | None = None
     local_log = out_dir / "remote-train.log"
     done_marker = out_dir / "train.done"
@@ -267,6 +269,7 @@ def main() -> int:
                 emit("[colab] could not reach Colab just now; checking again.")
             misses = next_misses(misses, sessions, args.session)
             if misses >= GONE_AFTER_MISSES:
+                reclaimed = True
                 emit("[colab] Colab took the free GPU back before training finished.")
                 if repo:
                     emit(f"[colab] checkpoints saved so far are on Hugging Face: {repo}")
@@ -282,6 +285,8 @@ def main() -> int:
     if exit_code == 0:
         emit("[colab] training finished.")
         return 0
+    if reclaimed:
+        return GPU_RECLAIMED_EXIT
     if exit_code is not None:
         emit(f"[colab] training stopped with an error (exit code {exit_code}); see the log above.")
     return 1

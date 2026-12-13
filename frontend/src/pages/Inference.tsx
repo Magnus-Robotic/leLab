@@ -17,7 +17,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   InferenceStatus,
+  RunFailure,
+  SLOW_COMPUTER_NOTE,
   getInferenceStatus,
+  runFailure,
   stopInference,
 } from "@/lib/inferenceApi";
 
@@ -36,6 +39,7 @@ const Inference: React.FC = () => {
   const { toast } = useToast();
   const [status, setStatus] = useState<InferenceStatus | null>(null);
   const [showStopConfirm, setShowStopConfirm] = useState(false);
+  const [failure, setFailure] = useState<RunFailure | null>(null);
   const navigatedAwayRef = useRef(false);
   // Independent flag: we may request a stop (safety net) before the run
   // is actually inactive. We must not flip navigatedAwayRef yet — that
@@ -59,14 +63,18 @@ const Inference: React.FC = () => {
         // Auto-bounce home once the run is done.
         if (!next.inference_active && !navigatedAwayRef.current) {
           navigatedAwayRef.current = true;
+          const failed = runFailure(next);
+          if (failed) {
+            setFailure(failed);
+            return;
+          }
           if (next.exited) {
             toast({
               title: "Inference finished",
               description:
-                next.exit_code === 0
-                  ? "Run completed."
-                  : `Exit code ${next.exit_code}. See ${next.log_path}.`,
-              variant: next.exit_code === 0 ? "default" : "destructive",
+                next.outcome === "ran_with_warning"
+                  ? next.hint ?? "The run finished, but a motor complained while stopping."
+                  : "Run completed.",
             });
           }
           navigate("/");
@@ -125,6 +133,43 @@ const Inference: React.FC = () => {
       });
     }
   };
+
+  if (failure) {
+    return (
+      <div className="min-h-screen bg-black text-white flex items-center justify-center p-4">
+        <div className="bg-gray-900 rounded-lg border border-red-500/40 p-8 w-full max-w-xl">
+          <div className="text-center mb-6">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold tracking-widest bg-red-500/15 text-red-300">
+              <span className="w-2 h-2 rounded-full bg-red-500" />
+              FAILED
+            </div>
+          </div>
+          <h2 className="text-xl font-semibold text-center mb-3">
+            The model did not run on the robot
+          </h2>
+          {failure.hint && (
+            <p className="text-gray-200 text-center mb-4">{failure.hint}</p>
+          )}
+          {failure.error && (
+            <pre className="text-xs text-red-200 bg-black/40 rounded p-3 whitespace-pre-wrap break-words mb-4 max-h-60 overflow-auto">
+              {failure.error}
+            </pre>
+          )}
+          {failure.logPath && (
+            <div className="text-xs text-slate-500 break-all mb-6">
+              Full log: {failure.logPath}
+            </div>
+          )}
+          <Button
+            onClick={() => navigate("/")}
+            className="w-full bg-white text-black hover:bg-gray-200 font-semibold py-6 text-lg"
+          >
+            Back
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (!status) {
     return (
@@ -211,6 +256,12 @@ const Inference: React.FC = () => {
               style={isSettingUp ? undefined : { width: `${pct}%` }}
             />
           </div>
+
+          {status.inference_active && status.device === "cpu" && (
+            <div className="text-sm text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded p-3 mb-4">
+              {SLOW_COMPUTER_NOTE}
+            </div>
+          )}
 
           <div className="text-xs text-slate-500 break-all mb-6">
             policy: {status.policy_ref ?? "(unknown)"}

@@ -48,11 +48,18 @@ DEFAULT_GPU = "T4"
 COLAB_MAX_WORKERS = 2
 COLAB_RUN_DIR = "/content/outputs/train/run"
 _REPO_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
+_JOB_STAMP = re.compile(r"(\d{2})(\d{2})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})$")
+REPO_NAME_PREFIX = "lelab"
 
 
-def model_repo_for(job_id: str, username: str) -> str:
-    """The private Hub model repo a Colab run saves into, named after the job."""
-    return f"{username}/{_REPO_NAME_UNSAFE.sub('-', job_id)[:96]}"
+def model_repo_for(job_id: str, username: str, policy_type: str) -> str:
+    """The private Hub model repo a Colab run saves into. Kept short, because on
+    Windows the repo name is part of every downloaded file's path, and those
+    paths may not pass 260 characters."""
+    stamp = _JOB_STAMP.search(job_id)
+    when = "{1}{2}{3}-{4}{5}{6}".format(*stamp.groups()) if stamp else job_id[-24:]
+    policy = _REPO_NAME_UNSAFE.sub("-", policy_type)[:16]
+    return f"{username}/{REPO_NAME_PREFIX}-{policy}-{_REPO_NAME_UNSAFE.sub('-', when)}"
 
 
 def with_hub_checkpoints(argv: list[str], repo_id: str, *, save_checkpoint: bool, resume: bool) -> list[str]:
@@ -178,7 +185,7 @@ class ColabCliJobRunner(SubprocessJobRunner):
         self._colab_session = session
         username = (cached_whoami() or {}).get("name")
         if username:
-            self._hf_repo_id = model_repo_for(job_id, username)
+            self._hf_repo_id = model_repo_for(job_id, username, config.policy_type)
         else:
             logger.warning("Colab job %s: not signed in to Hugging Face, checkpoints stay on the GPU", job_id)
         cmd = self._driver_cmd(session, config, output_dir, self._hf_repo_id)
