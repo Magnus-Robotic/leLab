@@ -8,8 +8,10 @@ parser and the Jobs UI all work unchanged.
 It drives the `colab` CLI through the sequence the spike proved:
 
     colab new -s <session> --gpu T4      allocate a free-tier GPU
-    colab upload ...                     push the VM-side script + argv
-    colab exec -f colab_vm_train.py      start training DETACHED, return at once
+    colab upload ...                     push the training argv
+    colab exec -f <local script>         run colab_vm_train.py (read from this
+                                         computer) on the GPU: start training
+                                         DETACHED, return at once
     colab download /content/train.log    poll progress over the Contents API
     colab download <checkpoints>.tgz     collect the trained policy
     colab stop -s <session>              release the GPU
@@ -42,7 +44,7 @@ NO_TIMEOUT = ["--timeout", "0"]
 VM_LOG = "/content/train.log"
 VM_DONE = "/content/train.done"
 VM_ARGV = "/content/train_argv.json"
-VM_SCRIPT = "/content/colab_vm_train.py"
+LOCAL_VM_SCRIPT = Path(__file__).with_name("colab_vm_train.py")
 VM_TGZ = "/tmp/colab-policy.tgz"
 
 
@@ -126,14 +128,12 @@ def start_training(session: str, gpu: str, argv_json: str, out_dir: Path, token:
     emit(f"COLAB_SESSION: {session}")
     emit("[colab] GPU session ready.")
     try:
-        here = Path(__file__).parent
         argv_path = out_dir / "train_argv.json"
         argv_path.write_text(argv_json)
-        colab("upload", "-s", session, str(here / "colab_vm_train.py"), VM_SCRIPT)
         colab("upload", "-s", session, str(argv_path), VM_ARGV)
         emit("[colab] training script uploaded.")
 
-        exec_args = ["exec", "-s", session, "-f", VM_SCRIPT, *NO_TIMEOUT]
+        exec_args = ["exec", "-s", session, "-f", str(LOCAL_VM_SCRIPT), *NO_TIMEOUT]
         if token:
             exec_args += ["--env", f"HF_TOKEN={token}"]
         started = colab(*exec_args, timeout=900)

@@ -2,7 +2,7 @@
 
 Uploaded by colab_driver.py and executed once through `colab exec`. It starts
 `lerobot-train` as a DETACHED process (its own process group) and returns
-immediately, so the local client can disconnect — closing the laptop must not
+immediately, so the local client can disconnect - closing the laptop must not
 kill training. Progress is appended to /content/train.log, which the driver
 polls over the Contents API.
 
@@ -45,7 +45,7 @@ def main() -> int:
 
     # A fresh Colab runtime has no lerobot. Install it before training; the
     # [dataset] extra pulls the av codecs episode decoding needs. ([train] does
-    # not exist in 0.7 — asking for it fails the install outright.)
+    # not exist in 0.7 - asking for it fails the install outright.)
     log.write("+ installing lerobot on the Colab GPU (about a minute)\n")
     log.flush()
     install = subprocess.run(
