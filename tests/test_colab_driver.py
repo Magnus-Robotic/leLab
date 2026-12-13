@@ -52,3 +52,26 @@ def test_a_failed_start_shows_the_gpu_log_hides_the_key_and_frees_the_gpu(monkey
     assert "hf_secret123" not in str(err.value)
     assert "ERROR: No matching distribution" in lines
     assert ("stop", "-s", "s1") in calls
+
+
+def test_the_colab_error_panel_becomes_one_readable_line_without_the_key(monkeypatch):
+    panel = (
+        "╭─────── Error ───────╮\n"
+        "│ Session lelab-x is  │\n"
+        "│ not connected; run  │\n"
+        "│ colab auth login.   │\n"
+        "│ token hf_secret123  │\n"
+        "╰─────────────────────╯\n"
+    )
+
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=panel)
+
+    monkeypatch.setattr(colab_driver.shutil, "which", lambda _: "colab")
+    monkeypatch.setattr(colab_driver.subprocess, "run", run)
+    with pytest.raises(RuntimeError) as err:
+        colab_driver.colab("exec", "-s", "s1", "--env", "HF_TOKEN=hf_secret123")
+    message = str(err.value)
+    assert "Session lelab-x is not connected; run colab auth login." in message
+    assert "hf_secret123" not in message
+    assert not set(message) & colab_driver.BOX_DRAWING

@@ -60,6 +60,27 @@ def redact(args: tuple[str, ...] | list[str]) -> str:
     return " ".join(shown)
 
 
+BOX_DRAWING = {chr(c) for c in range(0x2500, 0x2580)}
+
+
+def readable(text: str, secrets: list[str]) -> str:
+    """The Colab CLI's error panel as one plain line: no box borders, no secrets."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    words = "".join(" " if ch in BOX_DRAWING else ch for ch in text).split()
+    return " ".join(words)
+
+
+def _secret_values(args: tuple[str, ...]) -> list[str]:
+    values = []
+    for arg in args:
+        name, sep, value = arg.partition("=")
+        if sep and ("TOKEN" in name or "KEY" in name):
+            values.append(value)
+    return values
+
+
 def colab(*args: str, check: bool = True, timeout: float = 900.0) -> subprocess.CompletedProcess:
     binary = shutil.which("colab")
     if binary is None:
@@ -76,13 +97,13 @@ def colab(*args: str, check: bool = True, timeout: float = 900.0) -> subprocess.
             "OAUTHLIB_RELAX_TOKEN_SCOPE": "1",
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
+            "COLUMNS": "200",
+            "NO_COLOR": "1",
         },
     )
     if check and proc.returncode != 0:
-        raise RuntimeError(
-            f"`colab {redact(args)}` failed ({proc.returncode}): "
-            f"{(proc.stderr or proc.stdout or '').strip()[:400]}"
-        )
+        detail = readable(f"{proc.stderr or ''} {proc.stdout or ''}", _secret_values(args))
+        raise RuntimeError(f"`colab {redact(args)}` failed ({proc.returncode}): {detail[:3000]}")
     return proc
 
 
