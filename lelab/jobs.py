@@ -502,6 +502,9 @@ class TailingJobRunner:
 _PERSIST_THROTTLE_SECONDS = 1.0
 
 
+COLAB_COLLECTED_RUN = "outputs/train/run"
+
+
 def _list_local_checkpoints(output_dir: str) -> list[JobCheckpoint]:
     """Scan an output dir for valid checkpoint subdirectories.
 
@@ -817,13 +820,9 @@ class JobRegistry:
 
             status = get_colab_auth_status()
             if not status["installed"]:
-                raise ValueError(
-                    "The Google Colab CLI is not installed on this machine."
-                )
+                raise ValueError("The Google Colab CLI is not installed on this machine.")
             if not status["authenticated"]:
-                raise ValueError(
-                    "Sign in to Google Colab first — use the Sign in button on this page."
-                )
+                raise ValueError("Sign in to Google Colab first — use the Sign in button on this page.")
 
         with self._lock:
             # Local trainings are bounded by this machine's GPU/USB resources,
@@ -880,6 +879,8 @@ class JobRegistry:
             # here; the watchdog (_tick) parses and persists them once they land.
             if target.runner == "local":
                 record.process_pid = runner.pid()
+            elif target.runner == "colab":
+                record.hf_repo_id = runner.hf_repo_id()
 
             self._persist(record, force=True)
             self._runners[job_id] = runner
@@ -1049,6 +1050,9 @@ class JobRegistry:
             return _list_imported_local(record.output_dir)
         if record.runner == "local":
             return _list_local_checkpoints(record.output_dir)
+        if record.runner == "colab":
+            collected = _list_local_checkpoints(str(Path(record.output_dir) / COLAB_COLLECTED_RUN))
+            return collected or self._list_cloud_cached(record.hf_repo_id)
         # Cloud: _list_imported_hub prefers the checkpoints/<step>/ tree (pushed when
         # save_checkpoint_to_hub is on) and falls back to the final model at the repo
         # root, so a finished run is always reachable even with no per-step tree.
