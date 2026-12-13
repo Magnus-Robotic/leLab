@@ -75,3 +75,24 @@ def test_the_colab_error_panel_becomes_one_readable_line_without_the_key(monkeyp
     assert "Session lelab-x is not connected; run colab auth login." in message
     assert "hf_secret123" not in message
     assert not set(message) & colab_driver.BOX_DRAWING
+
+
+def test_exec_runs_the_training_script_from_this_computer(monkeypatch, tmp_path: Path):
+    """`colab exec -f` opens the file locally; a /content path only exists on the GPU."""
+    calls: list[tuple[str, ...]] = []
+
+    def colab(*args, check=True, timeout=0.0):
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout="started pid=1")
+
+    monkeypatch.setattr(colab_driver, "colab", colab)
+    monkeypatch.setattr(colab_driver, "emit", lambda _line: None)
+    colab_driver.start_training("s1", "T4", "[]", tmp_path, "")
+    exec_call = next(c for c in calls if c[0] == "exec")
+    script = exec_call[exec_call.index("-f") + 1]
+    assert Path(script).is_file()
+    assert Path(script).name == "colab_vm_train.py"
+
+
+def test_the_training_script_reads_the_same_on_any_windows_encoding():
+    assert all(b < 128 for b in colab_driver.LOCAL_VM_SCRIPT.read_bytes())
